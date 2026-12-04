@@ -155,7 +155,7 @@ app :: proc(ui: ^dui.UI, s: ^State) {
 
 titlebar :: proc(ui: ^dui.UI, s: ^State) {
 	leading, height := dui.titlebar_inset(ui)
-	if height < 44 do height = 44
+	if height == 0 do height = 44
 	if dui.row(
 		ui,
 		{
