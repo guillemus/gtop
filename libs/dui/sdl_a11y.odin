@@ -1,0 +1,860 @@
+#+build !js
+#+private
+package dui
+
+import "base:runtime"
+import "core:fmt"
+import "core:strings"
+import ak "libs/accesskit"
+import sdl "libs/sdl3"
+
+@(private = "file")
+ROOT :: ak.Node_Id(0xd0e1_0000_0000_0001)
+
+@(private = "file")
+LIVE :: ak.Node_Id(0xd0e1_0000_0000_0002)
+
+@(private = "file")
+Adapter :: struct {
+	win:       ^Window,
+	ctx:       runtime.Context,
+	mac:       ^ak.Macos_Subclassing_Adapter,
+	ids:       map[ak.Node_Id]Id,
+	live:      string,
+	live_off:  bool,
+	assertive: bool,
+}
+
+@(private = "file")
+a11y_mix :: proc(a, b: u64) -> u64 {
+	mixed := a ~ (b + 0x9e3779b97f4a7c15 + (a << 6) + (a >> 2))
+	return mixed * 0xff51afd7ed558ccd
+}
+
+@(private = "file")
+ak_role :: proc(role: Role) -> ak.Role {
+	switch role {
+	case .None, .Group, .Popover, .Scroll_Area:
+		return .Group
+	case .Window:
+		return .Window
+	case .Main:
+		return .Main
+	case .Navigation:
+		return .Navigation
+	case .Region:
+		return .Region
+	case .Search:
+		return .Search
+	case .Form:
+		return .Form
+	case .Article:
+		return .Article
+	case .Log:
+		return .Log
+	case .Alert:
+		return .Alert
+	case .Timer:
+		return .Timer
+	case .Content_Info:
+		return .Content_Info
+	case .Complementary:
+		return .Complementary
+	case .Deletion:
+		return .Content_Deletion
+	case .Insertion:
+		return .Content_Insertion
+	case .Web_View:
+		return .Web_View
+	case .Status:
+		return .Status
+	case .Banner:
+		return .Banner
+	case .Button:
+		return .Button
+	case .Link:
+		return .Link
+	case .Checkbox:
+		return .Check_Box
+	case .Switch:
+		return .Switch
+	case .Radio:
+		return .Radio_Button
+	case .Radio_Group:
+		return .Radio_Group
+	case .Slider:
+		return .Slider
+	case .Text_Field:
+		return .Text_Input
+	case .Text_Area:
+		return .Multiline_Text_Input
+	case .Password_Field:
+		return .Password_Input
+	case .Search_Field:
+		return .Search_Input
+	case .Static_Text:
+		return .Label
+	case .Heading:
+		return .Heading
+	case .Tab_List:
+		return .Tab_List
+	case .Tab:
+		return .Tab
+	case .Tab_Panel:
+		return .Tab_Panel
+	case .Menu:
+		return .Menu
+	case .Menu_Bar:
+		return .Menu_Bar
+	case .Menu_Item:
+		return .Menu_Item
+	case .Menu_Item_Radio:
+		return .Menu_Item_Radio
+	case .Progress_Bar:
+		return .Progress_Indicator
+	case .Meter:
+		return .Meter
+	case .Listbox:
+		return .List_Box
+	case .Option:
+		return .List_Box_Option
+	case .Combobox:
+		return .Combo_Box
+	case .Dialog:
+		return .Dialog
+	case .Tooltip:
+		return .Tooltip
+	case .Separator:
+		return .Splitter
+	case .Toolbar:
+		return .Toolbar
+	case .Image:
+		return .Image
+	case .Tree:
+		return .Tree
+	case .Tree_Item:
+		return .Tree_Item
+	case .Tree_Grid:
+		return .Tree_Grid
+	case .Table:
+		return .Table
+	case .Grid:
+		return .Grid
+	case .Row:
+		return .Row
+	case .Cell:
+		return .Cell
+	case .Grid_Cell:
+		return .Grid_Cell
+	case .Column_Header:
+		return .Column_Header
+	case .Row_Header:
+		return .Row_Header
+	case .Spin_Button:
+		return .Spin_Button
+	case .Scroll_Bar:
+		return .Scroll_Bar
+	}
+	return .Unknown
+}
+
+@(private = "file")
+is_text :: proc(role: Role) -> bool {
+	return role == .Text_Field || role == .Text_Area || role == .Search_Field || role == .Combobox
+}
+
+// Roles AT can press; nodes with other roles are pressable when clickable.
+clickable :: proc(role: Role) -> bool {
+	#partial switch role {
+	case .Button,
+	     .Link,
+	     .Checkbox,
+	     .Switch,
+	     .Radio,
+	     .Tab,
+	     .Menu_Item,
+	     .Menu_Item_Radio,
+	     .Option,
+	     .Tree_Item,
+	     .Combobox,
+	     .Text_Field,
+	     .Text_Area,
+	     .Password_Field,
+	     .Search_Field,
+	     .Grid_Cell:
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+ak_rect :: proc(rect: Rect) -> ak.Rect {
+	return {f64(rect.x), f64(rect.y), f64(rect.x + rect.w), f64(rect.y + rect.h)}
+}
+
+@(private = "file")
+Run :: struct {
+	id:    ak.Node_Id,
+	start: int,
+	text:  string,
+	rect:  Rect,
+	chars: []A11y_Char,
+	boxes: bool,
+}
+
+@(private = "file")
+run_id :: proc(key: ak.Node_Id, run_number: int) -> ak.Node_Id {
+	return ak.Node_Id(a11y_mix(u64(key), u64(run_number)))
+}
+
+@(private = "file")
+grapheme_chars :: proc(text: string) -> []A11y_Char {
+	chars := make([dynamic]A11y_Char, 0, len(text), context.temp_allocator)
+	for at := 0; at < len(text); {
+		next := next_grapheme(text, at)
+		append(&chars, A11y_Char{len = u8(min(next - at, 255))})
+		at = next
+	}
+	return chars[:]
+}
+
+// One run per visual line when the field gives line boxes, else per hard line in the field's box.
+@(private = "file")
+text_runs :: proc(key: ak.Node_Id, source: A11y_Node) -> []Run {
+	value := source.value
+	runs := make([dynamic]Run, 0, max(4, len(source.lines)), context.temp_allocator)
+	if len(source.lines) > 0 {
+		for line, line_idx in source.lines {
+			text := value[line.start:line.end]
+			append(&runs, Run{run_id(key, line_idx + 1), int(line.start), text, line.rect, line.chars, true})
+		}
+		return runs[:]
+	}
+
+	run_start := 0
+	for byte_idx := 0; byte_idx < len(value); byte_idx += 1 {
+		if value[byte_idx] != '\n' do continue
+
+		text := value[run_start:byte_idx + 1]
+		append(&runs, Run{run_id(key, len(runs) + 1), run_start, text, source.rect, grapheme_chars(text), false})
+		run_start = byte_idx + 1
+	}
+	text := value[run_start:]
+	append(&runs, Run{run_id(key, len(runs) + 1), run_start, text, source.rect, grapheme_chars(text), false})
+	return runs[:]
+}
+
+@(private = "file")
+text_pos :: proc(runs: []Run, byte_offset: int) -> ak.Text_Position {
+	for run, run_idx in runs {
+		run_end := run.start + len(run.text)
+		is_last := run_idx == len(runs) - 1
+		if byte_offset < run_end || is_last {
+			offset_in_run := clamp(byte_offset - run.start, 0, len(run.text))
+			character_index := 0
+			at := 0
+			for char in run.chars {
+				if at >= offset_in_run do break
+
+				at += int(char.len)
+				character_index += 1
+			}
+			return {run.id, uint(character_index)}
+		}
+	}
+	return {}
+}
+
+// The byte offset in the value of an AT text position, or false when it names no run.
+@(private = "file")
+text_offset :: proc(runs: []Run, position: ak.Text_Position) -> (int, bool) {
+	for run in runs {
+		if run.id != position.node do continue
+
+		at := run.start
+		for char, char_idx in run.chars {
+			if char_idx >= int(position.character_index) do break
+
+			at += int(char.len)
+		}
+		return at, true
+	}
+	return 0, false
+}
+
+@(private = "file")
+build_run :: proc(run: Run) -> ^ak.Node {
+	node := ak.node_new(.Text_Run)
+	ak.set_value(node, run.text)
+
+	count := len(run.chars)
+	lengths := make([]u8, count, context.temp_allocator)
+	for char, i in run.chars {
+		lengths[i] = char.len
+	}
+	ak.node_set_character_lengths(node, uint(count), raw_data(lengths))
+
+	positions := make([]f32, count, context.temp_allocator)
+	widths := make([]f32, count, context.temp_allocator)
+	for char, char_idx in run.chars {
+		positions[char_idx] = char.x
+		widths[char_idx] = char.w
+		if !run.boxes {
+			positions[char_idx] = 0
+			widths[char_idx] = run.rect.w
+		}
+	}
+	ak.node_set_character_positions(node, uint(count), raw_data(positions))
+	ak.node_set_character_widths(node, uint(count), raw_data(widths))
+	ak.node_set_text_direction(node, .Left_To_Right)
+	if run.rect.h > 0 {
+		ak.node_set_bounds(node, ak_rect(run.rect))
+	}
+	return node
+}
+
+@(private = "file")
+build_node :: proc(
+	adapter: ^Adapter,
+	update: ^ak.Tree_Update,
+	nodes: []A11y_Node,
+	keys: []ak.Node_Id,
+	children: [][dynamic]ak.Node_Id,
+	node_idx: int,
+) {
+	source := &nodes[node_idx]
+	key := keys[node_idx]
+	role := source.role
+	states := source.states
+	disabled := .Disabled in states
+
+	ak_kind := ak_role(role)
+	if role == .Combobox && source.autocomplete != .None {
+		ak_kind = .Editable_Combo_Box
+	}
+	if role == .Text_Field && source.search {
+		ak_kind = .Search_Input
+	}
+	node := ak.node_new(ak_kind)
+	if role == .Static_Text {
+		ak.set_value(node, source.label)
+	} else {
+		ak.set_label(node, source.label)
+	}
+	ak.set_role_description(node, source.role_name)
+	ak.set_placeholder(node, source.placeholder)
+	ak.set_keyboard_shortcut(node, source.shortcut)
+	ak.set_description(node, source.description)
+	ak.set_author_id(node, fmt.tprintf("dui-%x", u64(source.id)))
+
+	if source.rect.w > 0 && source.rect.h > 0 {
+		ak.node_set_bounds(node, ak_rect(source.rect))
+	}
+
+	if disabled do ak.node_set_disabled(node)
+	if .Read_Only in states do ak.node_set_read_only(node)
+	if .Modal in states do ak.node_set_modal(node)
+	if .Busy in states do ak.node_set_busy(node)
+	if .Invalid in states do ak.node_set_invalid(node, .True)
+	if .Focusable in states do ak.node_add_action(node, .Focus)
+
+	ak.set_description(node, source.description)
+	if source.size > 0 {
+		ak.node_set_position_in_set(node, uint(source.pos))
+		ak.node_set_size_of_set(node, uint(source.size))
+	}
+	if .Required in states {
+		ak.node_set_required(node)
+	}
+	if .Pressed in states || (role == .Button && source.states & {.Checked} != {}) {
+		ak.node_set_toggled(node, .True)
+	}
+	if source.current != .None {
+		aria_current: ak.Aria_Current = .True
+		if source.current != .True {
+			aria_current = ak.Aria_Current(int(source.current) + 1)
+		}
+		ak.node_set_aria_current(node, aria_current)
+	}
+	if source.autocomplete != .None {
+		kinds := [3]ak.Auto_Complete{.List, .Inline, .Both}
+		ak.node_set_auto_complete(node, kinds[int(source.autocomplete) - 1])
+	}
+	if orientation := node_orientation(source^); orientation != .None {
+		ak_orientation: ak.Orientation = .Horizontal
+		if orientation == .Vertical {
+			ak_orientation = .Vertical
+		}
+		ak.node_set_orientation(node, ak_orientation)
+	}
+
+	relation_key :: proc(nodes: []A11y_Node, keys: []ak.Node_Id, id: Id) -> (ak.Node_Id, bool) {
+		if id == 0 do return 0, false
+
+		for other, other_idx in nodes {
+			if other.id == id do return keys[other_idx], true
+		}
+		return 0, false
+	}
+
+	if other, ok := relation_key(nodes, keys, source.labelled_by); ok {
+		ak.node_push_labelled_by(node, other)
+	}
+	for target in source.described_by {
+		if other, ok := relation_key(nodes, keys, target); ok {
+			ak.node_push_described_by(node, other)
+		}
+	}
+	if other, ok := relation_key(nodes, keys, source.controls); ok {
+		ak.node_push_controlled(node, other)
+	}
+	if other, ok := relation_key(nodes, keys, source.error); ok {
+		ak.node_set_error_message(node, other)
+	}
+	for action, action_idx in source.actions {
+		custom := ak.custom_action_new(i32(action_idx) + 1)
+		ak.custom_action_set_description_with_length(custom, raw_data(action), len(action))
+		ak.node_push_custom_action(node, custom)
+	}
+	if len(source.actions) > 0 {
+		ak.node_add_action(node, .Custom_Action)
+	}
+	if (clickable(role) || source.clickable) && !disabled {
+		ak.node_add_action(node, .Click)
+	}
+
+	#partial switch role {
+	case .Button:
+		if len(source.value) > 0 {
+			ak.set_value(node, source.value)
+		}
+	case .Progress_Bar, .Meter:
+		if source.max > source.min {
+			ak.node_set_min_numeric_value(node, source.min)
+			ak.node_set_max_numeric_value(node, source.max)
+			if !source.indeterminate {
+				ak.node_set_numeric_value(node, source.num)
+			}
+		}
+	case .Checkbox, .Switch, .Radio, .Menu_Item_Radio:
+		toggled: ak.Toggled = .False
+		if .Checked in states {
+			toggled = .True
+		}
+		if .Mixed in states {
+			toggled = .Mixed
+		}
+		ak.node_set_toggled(node, toggled)
+	case .Tab, .Option, .Tree_Item, .Row, .Cell, .Grid_Cell, .Row_Header, .Column_Header:
+		ak.node_set_selected(node, .Selected in states || .Checked in states)
+	case .Group:
+		if len(source.value) > 0 {
+			ak.set_value(node, source.value)
+		}
+	case .Scroll_Bar:
+		ak.node_set_numeric_value(node, source.num)
+		ak.node_set_min_numeric_value(node, source.min)
+		ak.node_set_max_numeric_value(node, source.max)
+	case .Slider, .Spin_Button, .Separator:
+		if role == .Separator && .Focusable not_in states do break
+
+		ak.node_set_numeric_value(node, source.num)
+		ak.node_set_min_numeric_value(node, source.min)
+		ak.node_set_max_numeric_value(node, source.max)
+		if source.step > 0 {
+			ak.node_set_numeric_value_step(node, source.step)
+		}
+		if len(source.value_text) > 0 {
+			ak.set_value(node, source.value_text)
+		}
+		if !disabled && .Read_Only not_in states {
+			ak.node_add_action(node, .Increment)
+			ak.node_add_action(node, .Decrement)
+			ak.node_add_action(node, .Set_Value)
+		}
+	}
+
+	if .Has_Popup in states {
+		popup: ak.Has_Popup = .Menu
+		if role == .Combobox {
+			popup = .Listbox
+		}
+		ak.node_set_has_popup(node, popup)
+
+		if role == .Combobox && !disabled {
+			ak.node_add_action(node, .Show_Context_Menu)
+		}
+	}
+	if .Has_Menu in states && !disabled {
+		ak.node_add_action(node, .Show_Context_Menu)
+	}
+	if .Multiselectable in states {
+		ak.node_set_multiselectable(node)
+	}
+	if role == .Button && .Has_Popup in states && !disabled {
+		ak.node_add_action(node, .Show_Context_Menu)
+	}
+	if states & {.Expanded, .Collapsed} != {} && !disabled {
+		ak.node_add_action(node, .Expand)
+		ak.node_add_action(node, .Collapse)
+	}
+	if .Expanded in states || .Collapsed in states || .Has_Popup in states {
+		ak.node_set_expanded(node, .Expanded in states)
+	}
+	set_place(node, source.place)
+	when ODIN_OS == .Darwin {
+		a11y_table_place(source.id, role, source.place)
+	}
+
+	if source.active != 0 {
+		for other, other_idx in nodes {
+			if other.id == source.active {
+				ak.node_set_active_descendant(node, keys[other_idx])
+				break
+			}
+		}
+	}
+
+	if is_text(role) {
+		ak.set_value(node, source.value)
+		if !disabled {
+			ak.node_add_action(node, .Set_Value)
+		}
+
+		runs := text_runs(key, source^)
+		for run in runs {
+			append(&children[node_idx], run.id)
+			ak.tree_update_push_node(update, run.id, build_run(run))
+		}
+
+		selection_anchor := text_pos(runs, int(source.sel_start))
+		selection_focus := text_pos(runs, int(source.sel_end))
+		ak.node_set_text_selection(node, {selection_anchor, selection_focus})
+	}
+
+	if key == ROOT {
+		ak.node_set_transform(node, ak.affine_scale(f64(sdl.GetWindowDisplayScale(adapter.win.window))))
+	}
+
+	node_children := children[node_idx]
+	if len(node_children) > 0 {
+		ak.node_set_children(node, len(node_children), raw_data(node_children))
+	}
+	ak.tree_update_push_node(update, key, node)
+}
+
+@(private = "file")
+set_place :: proc(node: ^ak.Node, place: A11y_Place) {
+	if place.level > 0 do ak.node_set_level(node, uint(place.level))
+	if place.rows > 0 do ak.node_set_row_count(node, uint(place.rows))
+	if place.cols > 0 do ak.node_set_column_count(node, uint(place.cols))
+	if place.row > 0 do ak.node_set_row_index(node, uint(place.row - 1))
+	if place.col > 0 do ak.node_set_column_index(node, uint(place.col - 1))
+	if place.row_span > 1 do ak.node_set_row_span(node, uint(place.row_span))
+	if place.col_span > 1 do ak.node_set_column_span(node, uint(place.col_span))
+	switch place.sort {
+	case .None:
+	case .Ascending:
+		ak.node_set_sort_direction(node, .Ascending)
+	case .Descending:
+		ak.node_set_sort_direction(node, .Descending)
+	}
+}
+
+@(private = "file")
+build_tree :: proc(adapter: ^Adapter) -> ^ak.Tree_Update {
+	nodes: []A11y_Node
+	if adapter.win.out != nil {
+		nodes = adapter.win.out.a11y
+	}
+
+	keys := make([]ak.Node_Id, len(nodes), context.temp_allocator)
+	children := make([][dynamic]ak.Node_Id, len(nodes), context.temp_allocator)
+	roots := make([dynamic]ak.Node_Id, 0, 8, context.temp_allocator)
+	seen := make(map[ak.Node_Id]bool, len(nodes), context.temp_allocator)
+	clear(&adapter.ids)
+
+	skip := make([]bool, len(nodes), context.temp_allocator)
+	focus := ROOT
+	for &node, node_idx in nodes {
+		if a11y_left_out(nodes, node_idx) {
+			skip[node_idx] = true
+			continue
+		}
+		key := ak.Node_Id(node.id)
+		key_taken := key == 0 || key == ROOT || key == LIVE || key in seen
+		if node_idx == 0 && node.role == .Window {
+			key = ROOT
+		} else if key_taken {
+			parent_key: u64 = 1
+			if node.parent >= 0 {
+				parent_key = u64(keys[node.parent])
+			}
+			role_key := a11y_mix(parent_key, u64(node.role))
+			key = ak.Node_Id(a11y_mix(role_key, u64(node_idx)))
+		}
+
+		keys[node_idx] = key
+		seen[key] = true
+		adapter.ids[key] = node.id
+		children[node_idx] = make([dynamic]ak.Node_Id, 0, 0, context.temp_allocator)
+
+		if node.parent >= 0 {
+			append(&children[node.parent], key)
+		} else {
+			append(&roots, key)
+		}
+
+		if .Focused in node.states {
+			focus = key
+		}
+	}
+	window_root := len(nodes) > 0 && nodes[0].role == .Window
+	if window_root {
+		append(&children[0], LIVE)
+	} else {
+		append(&roots, LIVE)
+	}
+
+	update := ak.tree_update_with_capacity_and_focus(uint(len(nodes) + 2), focus)
+
+	info := ak.tree_info_new(ROOT)
+	toolkit_name := "dui"
+	ak.tree_info_set_toolkit_name_with_length(info, raw_data(toolkit_name), len(toolkit_name))
+	ak.tree_update_set_tree_info(update, info)
+
+	if !window_root {
+		root := ak.node_new(.Window)
+		ak.node_set_transform(root, ak.affine_scale(f64(sdl.GetWindowDisplayScale(adapter.win.window))))
+		ak.node_set_children(root, len(roots), raw_data(roots))
+		ak.tree_update_push_node(update, ROOT, root)
+	}
+
+	live_text := adapter.live
+	if adapter.live_off {
+		live_text = ""
+	}
+	live := ak.node_new(.Label)
+	politeness: ak.Live = .Polite
+	if adapter.assertive {
+		politeness = .Assertive
+	}
+	ak.node_set_live(live, politeness)
+	ak.set_value(live, live_text)
+	ak.tree_update_push_node(update, LIVE, live)
+
+	for _, node_idx in nodes {
+		if !skip[node_idx] {
+			build_node(adapter, update, nodes, keys, children, node_idx)
+		}
+	}
+	return update
+}
+
+@(private = "file")
+tree_factory :: proc "c" (data: rawptr) -> ^ak.Tree_Update {
+	adapter := (^Adapter)(data)
+	context = adapter.ctx
+	when DUI_TEST do a11y_described += 1
+	when ODIN_OS == .Darwin {
+		if !a11y_extend() {
+			adapter.win.a11y_dirty = true
+			window_wake(adapter.win)
+		}
+	}
+	return build_tree(adapter)
+}
+
+@(private = "file")
+on_action :: proc "c" (request: ^ak.Action_Request, data: rawptr) {
+	adapter := (^Adapter)(data)
+	context = adapter.ctx
+	defer ak.action_request_free(request)
+
+	id, ok := adapter.ids[request.target_node]
+	if !ok do return
+
+	ui := adapter.win.ui
+	#partial switch request.action {
+	case .Click:
+		input_a11y(ui, id, .Press)
+	case .Expand:
+		input_a11y(ui, id, .Expand)
+	case .Collapse:
+		input_a11y(ui, id, .Collapse)
+	case .Focus:
+		input_a11y(ui, id, .Focus)
+	case .Increment:
+		input_a11y(ui, id, .Increment)
+	case .Decrement:
+		input_a11y(ui, id, .Decrement)
+	case .Show_Context_Menu:
+		input_a11y(ui, id, .Show_Menu)
+	case .Custom_Action:
+		if !request.data.has_value || request.data.value.tag != .Custom_Action do return
+
+		action_idx := int(request.data.value.custom_action) - 1
+		name := ""
+		for node in adapter.win.out.a11y {
+			if node.id == id && action_idx >= 0 && action_idx < len(node.actions) {
+				name = node.actions[action_idx]
+			}
+		}
+		if name == "" do return
+
+		input_a11y(ui, id, .Custom, name)
+	case .Set_Value:
+		if !request.data.has_value do return
+
+		action_data := request.data.value
+		#partial switch action_data.tag {
+		case .Value:
+			input_a11y(ui, id, .Set_Value, string(action_data.value))
+		case .Numeric_Value:
+			input_a11y(ui, id, .Set_Value, fmt.tprint(action_data.numeric_value))
+		case:
+			return
+		}
+	case:
+		return
+	}
+	window_wake(adapter.win)
+}
+
+@(private = "file")
+push :: proc(adapter: ^Adapter) {
+	events := ak.macos_subclassing_adapter_update_if_active(adapter.mac, tree_factory, adapter)
+	if events != nil {
+		ak.macos_queued_events_raise(events)
+	}
+}
+
+a11y_attach :: proc(win: ^Window) {
+	props := sdl.GetWindowProperties(win.window)
+	window := sdl.GetPointerProperty(props, sdl.PROP_WINDOW_COCOA_WINDOW_POINTER, nil)
+	if window == nil do return
+
+	adapter := new(Adapter)
+	adapter.win = win
+	adapter.ctx = context
+	win.a11y = adapter
+
+	when ODIN_OS == .Darwin {
+		a11y_extend_watch(win)
+	}
+	// AccessKit adds the forwarder to the class, which takes it once for every window.
+	@(static) forwarding: bool
+	if !forwarding do ak.macos_add_focus_forwarder_to_window_class("SDL3Window")
+	forwarding = true
+	adapter.mac = ak.macos_subclassing_adapter_for_window(window, tree_factory, adapter, on_action, adapter)
+	when ODIN_OS == .Darwin {
+		a11y_table_attrs_hook(window)
+	}
+
+	if .INPUT_FOCUS in sdl.GetWindowFlags(win.window) {
+		a11y_window_focus(win, true)
+	}
+}
+
+a11y_detach :: proc(win: ^Window) {
+	adapter := (^Adapter)(win.a11y)
+	if adapter == nil do return
+
+	when ODIN_OS == .Darwin {
+		a11y_extend_forget(win)
+	}
+	if adapter.mac != nil {
+		ak.macos_subclassing_adapter_free(adapter.mac)
+	}
+	delete(adapter.ids)
+	delete(adapter.live)
+	free(adapter)
+	win.a11y = nil
+}
+
+a11y_window_focus :: proc(win: ^Window, focused: bool) {
+	adapter := (^Adapter)(win.a11y)
+	if adapter == nil || adapter.mac == nil do return
+
+	events := ak.macos_subclassing_adapter_update_view_focus_state(adapter.mac, focused)
+	if events != nil {
+		ak.macos_queued_events_raise(events)
+	}
+}
+
+a11y_update :: proc(win: ^Window) {
+	adapter := (^Adapter)(win.a11y)
+	if adapter == nil || adapter.mac == nil || win.out == nil do return
+
+	when ODIN_OS == .Darwin {
+		a11y_extend()
+	}
+
+	for message in win.announce {
+		if message.text == adapter.live {
+			adapter.live_off = true
+			push(adapter)
+			adapter.live_off = false
+		}
+
+		delete(adapter.live)
+		adapter.live = strings.clone(message.text)
+		adapter.assertive = message.assertive
+		push(adapter)
+	}
+
+	if len(win.announce) == 0 {
+		push(adapter)
+	}
+	when ODIN_OS == .Darwin {
+		if win.selection.id != 0 {
+			a11y_post_selection(win, win.selection)
+		}
+	}
+}
+
+live_name :: proc(node: A11y_Node) -> string {
+	live, _ := node_live(node)
+	switch live {
+	case .Off:
+		return "off"
+	case .Polite:
+		return "polite"
+	case .Assertive:
+		return "assertive"
+	}
+	return "off"
+}
+
+// Live politeness: explicit, else what the role implies.
+node_live :: proc(node: A11y_Node) -> (ak.Live, bool) {
+	#partial switch node.live {
+	case .Off:
+		return .Off, true
+	case .Polite:
+		return .Polite, true
+	case .Assertive:
+		return .Assertive, true
+	}
+	#partial switch node.role {
+	case .Status, .Log:
+		return .Polite, true
+	case .Alert:
+		return .Assertive, true
+	case .Timer:
+		return .Off, true
+	}
+	return .Off, false
+}
+
+node_orientation :: proc(node: A11y_Node) -> Orientation {
+	if node.orientation != .None do return node.orientation
+
+	#partial switch node.role {
+	case .Slider, .Tab_List, .Separator, .Toolbar, .Menu_Bar:
+		return .Horizontal
+	case .Menu, .Listbox:
+		return .Vertical
+	}
+	return .None
+}

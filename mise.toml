@@ -1,0 +1,51 @@
+[tools]
+odin = "dev-2026-11a"
+
+[env]
+COLLECTIONS = "-collection:libs={{config_root}}/libs"
+
+[tasks.build]
+description = "Build the optimized app into build/probe"
+run = "odin build src/app $COLLECTIONS -out:build/probe -o:speed"
+
+[tasks."build:dev"]
+description = "Build unoptimized into build/probe-dev"
+run = "odin build src/app $COLLECTIONS -out:build/probe-dev -o:none -debug -define:DUI_TEST=true"
+
+[tasks."build:test"]
+description = "Build optimized with dui's script steps (--dui-do) into build/probe-test"
+run = "odin build src/app $COLLECTIONS -out:build/probe-test -o:speed -define:DUI_TEST=true"
+
+[tasks.dev]
+description = "Build unoptimized and open the app"
+depends = ["build:dev"]
+run = "./build/probe-dev"
+
+[tasks.open]
+description = "Build optimized and open the app"
+depends = ["build"]
+run = "./build/probe"
+
+[tasks.sys]
+description = "Print one round of the sampler's output"
+run = ["odin build src/systest $COLLECTIONS -out:build/systest", "./build/systest"]
+
+[tasks.check]
+description = "Type-check the app and the Nu scripts"
+run = [
+  "odin check src/app $COLLECTIONS -vet-unused -vet-using-stmt -define:DUI_TEST=true",
+  "odin check src/app $COLLECTIONS -vet-unused -vet-using-stmt",
+  "nu --no-config-file -c 'for f in (glob tools/*.nu) { nu-check --debug $f | ignore }'",
+]
+
+[tasks.format]
+description = "Format the Odin sources"
+run = "odinfmt -w src >/dev/null"
+
+[tasks."libs:sync"]
+description = "Build the local dui checkout and copy it into libs/dui"
+run = "tools/libs-sync.nu"
+
+[tasks.clean]
+description = "Remove build/"
+run = "rm -rf build"

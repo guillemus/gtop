@@ -1,0 +1,11 @@
+{
+	"$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/ols.schema.json",
+	"checker_args": "-vet-unused -vet-using-stmt",
+	"collections": [
+		{ "name": "libs", "path": "libs" }
+	],
+	"profile": "default",
+	"profiles": [
+		{ "name": "default", "checker_path": ["src/app", "src/sys", "src/systest"] }
+	]
+}
