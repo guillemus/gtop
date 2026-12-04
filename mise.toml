@@ -6,7 +6,7 @@ COLLECTIONS = "-collection:libs={{config_root}}/libs"
 
 [tasks.build]
 description = "Build the optimized app into build/probe"
-run = "odin build src/app $COLLECTIONS -out:build/probe -o:speed"
+run = "odin build src/app $COLLECTIONS -out:build/probe -o:speed -debug"
 
 [tasks."build:dev"]
 description = "Build unoptimized into build/probe-dev"
