@@ -213,6 +213,7 @@ start :: proc(wake: proc(data: rawptr), wake_data: rawptr, interval := time.Seco
 		for !shared.quit {
 			time.sleep(shared.interval)
 			sample(s)
+			free_all(context.temp_allocator)
 			if shared.wake != nil do shared.wake(shared.wake_data)
 		}
 	})
