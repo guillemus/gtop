@@ -1,9 +1,9 @@
 package probe
 
+import sys "../sys"
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
-import sys "../sys"
 import "libs:dui"
 
 PAD :: 16
@@ -26,7 +26,7 @@ pane_end :: proc(ui: ^dui.UI, p: Pane, loc: runtime.Source_Code_Location, ok: bo
 	if ok do dui.leave(ui)
 }
 
-// A titled card with a grip. The caller fills it; pane_meta_slot lets a control sit on the right.
+// A titled area of the window. Panes sit edge to edge, split by 1px lines.
 @(deferred_in_out = pane_end)
 pane :: proc(ui: ^dui.UI, p: Pane, loc := #caller_location) -> bool {
 	dui.enter(
@@ -35,10 +35,7 @@ pane :: proc(ui: ^dui.UI, p: Pane, loc := #caller_location) -> bool {
 			dir = .Column,
 			width = p.width,
 			height = p.height,
-			fill = PANEL,
-			border = LINE,
-			border_width = 1,
-			radius = 10,
+			fill = BG,
 			clip = true,
 			key = p.key,
 			role = .Group,
@@ -51,9 +48,16 @@ pane :: proc(ui: ^dui.UI, p: Pane, loc := #caller_location) -> bool {
 }
 
 pane_header :: proc(ui: ^dui.UI, p: Pane) {
-	if dui.row(ui, {width = dui.grow(), height = dui.fixed(44), padding = {14, 0, PAD, 0}, gap = 8, align = .Center, cursor = .Grab}) {
-		dui.svg(ui, GRIP, {width = dui.fixed(8), height = dui.fixed(12)})
-		dui.gap(ui, 2)
+	if dui.row(
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.fixed(44),
+			padding = {PAD, 0, PAD, 0},
+			gap = 8,
+			align = .Center,
+		},
+	) {
 		dui.text(ui, p.title, {font = fonts.semibold, size = 14, color = INK, nowrap = true})
 		if p.count != "" do dui.text(ui, p.count, {font = fonts.mono, size = 13, color = INK3, nowrap = true})
 		if p.value != "" do dui.text(ui, p.value, {font = fonts.mono_medium, size = 14, color = p.value_color, nowrap = true})
@@ -67,11 +71,44 @@ label :: proc(ui: ^dui.UI, s: string, loc := #caller_location) {
 	dui.text(ui, s, {font = fonts.semibold, size = 11, color = INK3, nowrap = true}, loc)
 }
 
-mono :: proc(ui: ^dui.UI, s: string, color := INK, size: f32 = 12.5, width := dui.Size{}, align := dui.Align.Start, key: u64 = 0, loc := #caller_location) {
-	dui.text(ui, s, {font = fonts.mono, size = size, color = color, nowrap = true, width = width, align = align, ellipsis = true, key = key}, loc)
+mono :: proc(
+	ui: ^dui.UI,
+	s: string,
+	color := INK,
+	size: f32 = 12.5,
+	width := dui.Size{},
+	align := dui.Align.Start,
+	key: u64 = 0,
+	loc := #caller_location,
+) {
+	dui.text(
+		ui,
+		s,
+		{
+			font = fonts.mono,
+			size = size,
+			color = color,
+			nowrap = true,
+			width = width,
+			align = align,
+			ellipsis = true,
+			key = key,
+		},
+		loc,
+	)
 }
 
-ui_text :: proc(ui: ^dui.UI, s: string, color := INK, size: f32 = 13.5, width := dui.Size{}, font := Font_Kind.Regular, align := dui.Align.Start, key: u64 = 0, loc := #caller_location) {
+ui_text :: proc(
+	ui: ^dui.UI,
+	s: string,
+	color := INK,
+	size: f32 = 13.5,
+	width := dui.Size{},
+	font := Font_Kind.Regular,
+	align := dui.Align.Start,
+	key: u64 = 0,
+	loc := #caller_location,
+) {
 	f := fonts.ui
 	switch font {
 	case .Regular:
@@ -80,7 +117,21 @@ ui_text :: proc(ui: ^dui.UI, s: string, color := INK, size: f32 = 13.5, width :=
 	case .Semibold:
 		f = fonts.semibold
 	}
-	dui.text(ui, s, {font = f, size = size, color = color, nowrap = true, width = width, align = align, ellipsis = true, key = key}, loc)
+	dui.text(
+		ui,
+		s,
+		{
+			font = f,
+			size = size,
+			color = color,
+			nowrap = true,
+			width = width,
+			align = align,
+			ellipsis = true,
+			key = key,
+		},
+		loc,
+	)
 }
 
 Font_Kind :: enum {
@@ -90,8 +141,16 @@ Font_Kind :: enum {
 }
 
 port_chip :: proc(ui: ^dui.UI, port: u16, dim := false, key: u64 = 0, loc := #caller_location) {
-	if dui.row(ui, {padding = {6, 2, 6, 2}, radius = 4, fill = dim ? CARD : GREEN_BG, key = key}, loc) {
-		dui.text(ui, fmt.tprintf(":%d", port), {font = fonts.mono_medium, size = 12, color = dim ? INK3 : GREEN, nowrap = true})
+	if dui.row(
+		ui,
+		{padding = {6, 2, 6, 2}, radius = 4, fill = dim ? CARD : GREEN_BG, key = key},
+		loc,
+	) {
+		dui.text(
+			ui,
+			fmt.tprintf(":%d", port),
+			{font = fonts.mono_medium, size = 12, color = dim ? INK3 : GREEN, nowrap = true},
+		)
 	}
 }
 
@@ -104,7 +163,23 @@ count_chip :: proc(ui: ^dui.UI, s: string, loc := #caller_location) {
 // A clickable star. Returns true when clicked.
 star :: proc(ui: ^dui.UI, on: bool, key: u64 = 0, loc := #caller_location) -> bool {
 	clicked := false
-	if dui.box(ui, {width = dui.fixed(22), height = dui.fixed(22), align = .Center, justify = .Center, radius = 4, hover = {fill = TAB_BG}, clickable = true, cursor = .Pointer, key = key, role = .Button, label = on ? "Unpin" : "Pin"}, loc) {
+	if dui.box(
+		ui,
+		{
+			width = dui.fixed(22),
+			height = dui.fixed(22),
+			align = .Center,
+			justify = .Center,
+			radius = 4,
+			hover = {fill = TAB_BG},
+			clickable = true,
+			cursor = .Pointer,
+			key = key,
+			role = .Button,
+			label = on ? "Unpin" : "Pin",
+		},
+		loc,
+	) {
 		dui.svg(ui, on ? STAR_ON : STAR_OFF, {width = dui.fixed(13), height = dui.fixed(13)})
 	}
 	r := dui.interact(ui, ui.last_id)
@@ -113,61 +188,73 @@ star :: proc(ui: ^dui.UI, on: bool, key: u64 = 0, loc := #caller_location) -> bo
 }
 
 // A small bar for a value between 0 and 1.
-meter :: proc(ui: ^dui.UI, frac: f32, color: dui.Color, width: f32 = 64, key: u64 = 0, loc := #caller_location) {
+meter :: proc(
+	ui: ^dui.UI,
+	frac: f32,
+	color: dui.Color,
+	width: f32 = 64,
+	key: u64 = 0,
+	loc := #caller_location,
+) {
 	f := clamp(frac, 0, 1)
 	if width <= 0 {
-		if dui.row(ui, {width = dui.grow(), height = dui.fixed(4), radius = 2, fill = LINE, key = key}, loc) {
+		if dui.row(
+			ui,
+			{width = dui.grow(), height = dui.fixed(4), radius = 2, fill = LINE, key = key},
+			loc,
+		) {
 			if f > 0 do if dui.box(ui, {width = dui.percent(f * 100), height = dui.grow(), radius = 2, fill = color}) {}
 		}
 		return
 	}
-	if dui.row(ui, {width = dui.fixed(width), height = dui.fixed(4), radius = 2, fill = LINE, key = key}, loc) {
+	if dui.row(
+		ui,
+		{width = dui.fixed(width), height = dui.fixed(4), radius = 2, fill = LINE, key = key},
+		loc,
+	) {
 		if f > 0 do if dui.box(ui, {width = dui.fixed(max(2, f * width)), height = dui.grow(), radius = 2, fill = color}) {}
 	}
 }
 
 Act_Button :: struct {
 	label:   string,
-	hint:    string, // the key that does the same
 	variant: dui.Variant,
 	icon:    string,
 	key:     u64,
 }
 
-// A button with its keyboard key shown after the label.
 act_button :: proc(ui: ^dui.UI, b: Act_Button, loc := #caller_location) -> bool {
 	fill, border, text, hover: dui.Color
 	switch b.variant {
 	case .Primary:
 		fill, border, text, hover = BLUE, BLUE, BG, dui.Color{0x9a, 0xd0, 0xff, 255}
 	case .Danger:
-		fill, border, text, hover = RED_BG, dui.with_alpha(RED, 110), RED, dui.Color{0xf8, 0x51, 0x49, 50}
+		fill, border, text, hover =
+			RED_BG, dui.with_alpha(RED, 110), RED, dui.Color{0xf8, 0x51, 0x49, 50}
 	case .Default, .Secondary, .Outline, .Ghost, .Link:
 		fill, border, text, hover = CARD, LINE2, INK, TAB_BG
 	}
-	hint_color := b.variant == .Primary ? dui.with_alpha(BG, 160) : (b.variant == .Danger ? dui.with_alpha(RED, 150) : INK3)
 	box := dui.Box {
-		dir          = .Row,
-		height       = dui.fixed(32),
-		padding      = {14, 0, 14, 0},
-		gap          = 8,
-		align        = .Center,
-		fill         = fill,
-		border       = border,
+		dir = .Row,
+		height = dui.fixed(32),
+		padding = {14, 0, 14, 0},
+		gap = 8,
+		align = .Center,
+		fill = fill,
+		border = border,
 		border_width = 1,
-		radius       = 6,
-		hover        = {fill = hover},
-		clickable    = true,
-		focusable    = true,
-		cursor       = .Pointer,
-		role         = .Button,
-		label        = b.label,
-		key          = b.key,
+		radius = 6,
+		hover = {fill = hover},
+		clickable = true,
+		focusable = true,
+		cursor = .Pointer,
+		role = .Button,
+		label = b.label,
+		key = b.key,
 	}
 	if dui.box(ui, box, loc) {
 		if b.icon != "" do dui.svg(ui, b.icon, {width = dui.fixed(13), height = dui.fixed(13)})
 		dui.text(ui, b.label, {font = fonts.medium, size = 13, color = text, nowrap = true})
-		if b.hint != "" do dui.text(ui, b.hint, {font = fonts.mono, size = 11.5, color = hint_color, nowrap = true})
 	}
 	return dui.interact(ui, ui.last_id).clicked
 }
@@ -189,25 +276,29 @@ Search :: struct {
 	key:         u64,
 }
 
-// A search field with the magnifier and the / key hint. Returns its result.
+// A search field with the magnifier. Returns its result.
 search :: proc(ui: ^dui.UI, s: Search, loc := #caller_location) -> dui.Result {
 	style := ui.styles.field
 	style.height = 36
 	style.padding = {34, 0, 34, 0}
 	res: dui.Result
 	if dui.box(ui, {width = s.width, key = s.key}, loc) {
-		res = dui.field(ui, s.builder, {placeholder = s.placeholder, width = dui.grow(), id = s.id, style = &style, label = s.placeholder})
-		if dui.box(ui, {position = .Absolute, anchor = {0, 0.5}, pivot = {0, 0.5}, offset = {12, 0}}) {
+		res = dui.field(
+			ui,
+			s.builder,
+			{
+				placeholder = s.placeholder,
+				width = dui.grow(),
+				id = s.id,
+				style = &style,
+				label = s.placeholder,
+			},
+		)
+		if dui.box(
+			ui,
+			{position = .Absolute, anchor = {0, 0.5}, pivot = {0, 0.5}, offset = {12, 0}},
+		) {
 			dui.svg(ui, MAG, {width = dui.fixed(13), height = dui.fixed(13)})
-		}
-		if strings.builder_len(s.builder^) == 0 {
-			if dui.box(ui, {position = .Absolute, anchor = {1, 0.5}, pivot = {1, 0.5}, offset = {-10, 0}, padding = {6, 1, 6, 1}, radius = 4, fill = CARD, border = LINE2, border_width = 1}) {
-				dui.text(ui, "/", {font = fonts.mono, size = 11, color = INK3})
-			}
-		} else {
-			if dui.box(ui, {position = .Absolute, anchor = {1, 0.5}, pivot = {1, 0.5}, offset = {-10, 0}}) {
-				dui.text(ui, "esc", {font = fonts.mono, size = 11, color = INK3})
-			}
 		}
 	}
 	return res
@@ -257,7 +348,16 @@ chart_draw :: proc(ui: ^dui.UI, rect: dui.Rect, c: ^Chart) {
 				dui.draw_rect(ui, {x, rect.y + rect.h - hh, step + 0.6, hh}, fill)
 				// the sliver between the two heights
 				if abs(h - nh) > 0.5 {
-					dui.draw_rect(ui, {x + step * 0.5 - step * 0.25, rect.y + rect.h - max(h, nh) + abs(h - nh) * 0.5, step * 0.5 + 0.6, abs(h - nh) * 0.5}, fill)
+					dui.draw_rect(
+						ui,
+						{
+							x + step * 0.5 - step * 0.25,
+							rect.y + rect.h - max(h, nh) + abs(h - nh) * 0.5,
+							step * 0.5 + 0.6,
+							abs(h - nh) * 0.5,
+						},
+						fill,
+					)
 				}
 			}
 			p := dui.Vec2{x, y}
@@ -267,7 +367,14 @@ chart_draw :: proc(ui: ^dui.UI, rect: dui.Rect, c: ^Chart) {
 	}
 }
 
-chart :: proc(ui: ^dui.UI, c: Chart, width := dui.Size{}, height: f32 = 64, key: u64 = 0, loc := #caller_location) {
+chart :: proc(
+	ui: ^dui.UI,
+	c: Chart,
+	width := dui.Size{},
+	height: f32 = 64,
+	key: u64 = 0,
+	loc := #caller_location,
+) {
 	data := new_clone(c, context.temp_allocator)
 	w := width
 	if w == {} do w = dui.grow()
@@ -277,10 +384,24 @@ chart :: proc(ui: ^dui.UI, c: Chart, width := dui.Size{}, height: f32 = 64, key:
 }
 
 // A tiny sparkline of a process's CPU.
-spark :: proc(ui: ^dui.UI, h: ^sys.Hist, width: f32 = 110, height: f32 = 24, key: u64 = 0, loc := #caller_location) {
+spark :: proc(
+	ui: ^dui.UI,
+	h: ^sys.Hist,
+	width: f32 = 110,
+	height: f32 = 24,
+	key: u64 = 0,
+	loc := #caller_location,
+) {
 	n := 60
 	vals := h != nil ? take(&h.cpu, n) : make([]f32, n, context.temp_allocator)
 	top: f32 = 10
 	for v in vals do top = max(top, v)
-	chart(ui, {series = {{values = vals, color = CORAL, fill = 60}, {}}, count = n, max = top * 1.15}, dui.fixed(width), height, key, loc)
+	chart(
+		ui,
+		{series = {{values = vals, color = CORAL, fill = 60}, {}}, count = n, max = top * 1.15},
+		dui.fixed(width),
+		height,
+		key,
+		loc,
+	)
 }

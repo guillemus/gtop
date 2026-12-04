@@ -1,22 +1,45 @@
 package probe
 
+import sys "../sys"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import sys "../sys"
 import "libs:dui"
 
 network :: proc(ui: ^dui.UI, s: ^State) {
 	snap := s.snap
-	if dui.column(ui, {width = dui.grow(), height = dui.grow(), gap = 12}) {
+	if dui.column(ui, {width = dui.grow(), height = dui.grow(), gap = 1}) {
 		meta := fmt.tprintf("last 10 minutes · %s", snap.main_iface)
-		if pane(ui, {title = "Throughput", meta = meta, width = dui.grow(), height = dui.grow(2)}) {
-			if dui.column(ui, {width = dui.grow(), height = dui.grow(), padding = {PAD, 0, PAD, PAD}, gap = 12}) {
+		if pane(
+			ui,
+			{title = "Throughput", meta = meta, width = dui.grow(), height = dui.grow(2)},
+		) {
+			if dui.column(
+				ui,
+				{width = dui.grow(), height = dui.grow(), padding = {PAD, 0, PAD, PAD}, gap = 12},
+			) {
 				if dui.row(ui, {width = dui.grow(), gap = 22, align = .End}) {
-					dui.text(ui, fmt.tprintf("↓ %s", rate(snap.down_bps)), {font = fonts.mono_medium, size = 26, color = BLUE, nowrap = true})
-					dui.text(ui, fmt.tprintf("↑ %s", rate(snap.up_bps)), {font = fonts.mono_medium, size = 18, color = TEAL, nowrap = true})
+					dui.text(
+						ui,
+						fmt.tprintf("↓ %s", rate(snap.down_bps)),
+						{font = fonts.mono_medium, size = 26, color = BLUE, nowrap = true},
+					)
+					dui.text(
+						ui,
+						fmt.tprintf("↑ %s", rate(snap.up_bps)),
+						{font = fonts.mono_medium, size = 18, color = TEAL, nowrap = true},
+					)
 					if dui.box(ui, {width = dui.grow()}) {}
-					mono(ui, fmt.tprintf("since probe started  ↓ %s · ↑ %s", bytes_total(snap.session_in), bytes_total(snap.session_out)), INK3, 12)
+					mono(
+						ui,
+						fmt.tprintf(
+							"since probe started  ↓ %s · ↑ %s",
+							bytes_total(snap.session_in),
+							bytes_total(snap.session_out),
+						),
+						INK3,
+						12,
+					)
 				}
 				n := sys.HIST
 				down := take(&sys.shared.net_down, n)
@@ -24,10 +47,21 @@ network :: proc(ui: ^dui.UI, s: ^State) {
 				top: f32 = 1e4
 				for v in down do top = max(top, v)
 				for v in up do top = max(top, v)
-				chart(ui, {series = {{values = down, color = BLUE, fill = 50}, {values = up, color = TEAL, fill = 70}}, count = n, max = top * 1.1}, height = 0)
+				chart(
+					ui,
+					{
+						series = {
+							{values = down, color = BLUE, fill = 50},
+							{values = up, color = TEAL, fill = 70},
+						},
+						count = n,
+						max = top * 1.1,
+					},
+					height = 0,
+				)
 			}
 		}
-		if dui.row(ui, {width = dui.grow(), height = dui.grow(3), gap = 12}) {
+		if dui.row(ui, {width = dui.grow(), height = dui.grow(3), gap = 1}) {
 			connections(ui, s)
 			interfaces(ui, s)
 		}
@@ -55,21 +89,56 @@ connections :: proc(ui: ^dui.UI, s: ^State) {
 	list := make([dynamic]^sys.Conn, context.temp_allocator)
 	for &c in s.snap.conns {
 		if q != "" {
-			hay := fmt.tprintf("%s %s:%d %s:%d %d", names[c.pid], c.local, c.lport, c.remote, c.rport, c.pid)
+			hay := fmt.tprintf(
+				"%s %s:%d %s:%d %d",
+				names[c.pid],
+				c.local,
+				c.lport,
+				c.remote,
+				c.rport,
+				c.pid,
+			)
 			if !strings.contains(lower(hay), q) do continue
 		}
 		append(&list, &c)
 	}
 	slice.sort_by(list[:], conn_less)
-	if pane(ui, {title = "Connections", count = fmt.tprint(len(s.snap.conns)), width = dui.grow(), height = dui.grow()}) {
+	if pane(
+		ui,
+		{
+			title = "Connections",
+			count = fmt.tprint(len(s.snap.conns)),
+			width = dui.grow(),
+			height = dui.grow(),
+		},
+	) {
 		if dui.box(ui, {width = dui.grow(), padding = {PAD, 0, PAD, 10}}) {
-			search(ui, {builder = &s.net_query, placeholder = "Filter by process, host or port", width = dui.fixed(420), id = gid("net search")})
+			search(
+				ui,
+				{
+					builder = &s.net_query,
+					placeholder = "Filter by process, host or port",
+					width = dui.fixed(420),
+					id = gid("net search"),
+				},
+			)
 		}
 		W_PROTO :: 56
 		W_LOCAL :: 230
 		W_REMOTE :: 250
 		W_STATE :: 110
-		if dui.row(ui, {width = dui.grow(), height = dui.fixed(30), padding = {PAD, 0, PAD, 0}, gap = 10, align = .Center, border = LINE, border_sides = {bottom = 1}}) {
+		if dui.row(
+			ui,
+			{
+				width = dui.grow(),
+				height = dui.fixed(30),
+				padding = {PAD, 0, PAD, 0},
+				gap = 10,
+				align = .Center,
+				border = LINE,
+				border_sides = {bottom = 1},
+			},
+		) {
 			label(ui, "PROCESS")
 			if dui.box(ui, {width = dui.grow()}) {}
 			for h, i in ([4]string{"PROTO", "LOCAL", "REMOTE", "STATE"}) {
@@ -82,14 +151,40 @@ connections :: proc(ui: ^dui.UI, s: ^State) {
 			}
 		}
 		if len(list) == 0 {
-			empty(ui, q != "" ? fmt.tprintf("No connection matches “%s”", strings.to_string(s.net_query)) : "No connections", "probe sees the sockets of your own processes.")
+			empty(
+				ui,
+				q != "" ? fmt.tprintf("No connection matches “%s”", strings.to_string(s.net_query)) : "No connections",
+				"probe sees the sockets of your own processes.",
+			)
 			return
 		}
-		rows, ok := dui.rows(ui, len(list), {width = dui.grow(), height = dui.grow(), estimate = 34, role = .Listbox, label = "Connections", key = 300})
+		rows, ok := dui.rows(
+			ui,
+			len(list),
+			{
+				width = dui.grow(),
+				height = dui.grow(),
+				estimate = 34,
+				role = .Listbox,
+				label = "Connections",
+				key = 300,
+			},
+		)
 		if !ok do return
 		for i in dui.rows_next(ui, &rows) {
 			c := list[i]
-			if dui.row(ui, {width = dui.grow(), height = dui.fixed(34), padding = {PAD, 0, PAD, 0}, gap = 10, align = .Center, hover = {fill = HOVER}, key = u64(i) + 1}) {
+			if dui.row(
+				ui,
+				{
+					width = dui.grow(),
+					height = dui.fixed(34),
+					padding = {PAD, 0, PAD, 0},
+					gap = 10,
+					align = .Center,
+					hover = {fill = HOVER},
+					key = u64(i) + 1,
+				},
+			) {
 				name := names[c.pid]
 				if name == "" do name = fmt.tprint(c.pid)
 				ui_text(ui, name, INK, 13.5, dui.grow())
@@ -121,9 +216,24 @@ interfaces :: proc(ui: ^dui.UI, s: ^State) {
 					if !f.up && f.addr == "" do continue
 					dui.scope(ui, i)
 					shown += 1
-					if dui.row(ui, {width = dui.grow(), padding = {0, 10, 0, 10}, gap = 12, align = .Center, border = LINE, border_sides = {bottom = 1}}) {
+					if dui.row(
+						ui,
+						{
+							width = dui.grow(),
+							padding = {0, 10, 0, 10},
+							gap = 12,
+							align = .Center,
+							border = LINE,
+							border_sides = {bottom = 1},
+						},
+					) {
 						if dui.column(ui, {width = dui.grow(), gap = 3}) {
-							ui_text(ui, iface_label(s, f), f.name == s.snap.main_iface ? INK : INK2, 14)
+							ui_text(
+								ui,
+								iface_label(s, f),
+								f.name == s.snap.main_iface ? INK : INK2,
+								14,
+							)
 							mono(ui, f.addr != "" ? f.addr : "not connected", INK3, 12)
 						}
 						if dui.column(ui, {gap = 3, align = .End}) {

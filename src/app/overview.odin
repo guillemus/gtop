@@ -1,10 +1,10 @@
 package probe
 
+import sys "../sys"
 import "core:fmt"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
-import sys "../sys"
 import "libs:dui"
 
 ROW_H :: 36
@@ -110,14 +110,34 @@ overview :: proc(ui: ^dui.UI, s: ^State) {
 	}
 	for p in procs do if !is_pinned(s, p) do append(&entries, Entry{p = p})
 
-	if pane(ui, {title = "Processes", count = fmt.tprint(len(s.snap.procs)), width = dui.percent(50), height = dui.grow()}) {
+	if pane(
+		ui,
+		{
+			title = "Processes",
+			count = fmt.tprint(len(s.snap.procs)),
+			width = dui.percent(50),
+			height = dui.grow(),
+		},
+	) {
 		sort_trigger(ui, s)
 		if dui.box(ui, {width = dui.grow(), padding = {PAD, 0, PAD, 10}}) {
-			search(ui, {builder = &s.query, placeholder = "Search name, pid, port, command", width = dui.grow(), id = gid("process search")})
+			search(
+				ui,
+				{
+					builder = &s.query,
+					placeholder = "Search name, pid, port, command",
+					width = dui.grow(),
+					id = gid("process search"),
+				},
+			)
 		}
 		list_head(ui, s, false)
 		if len(entries) == 0 {
-			empty(ui, fmt.tprintf("No process matches “%s”", strings.to_string(s.query)), "Search looks at names, pids, ports and the whole command line.")
+			empty(
+				ui,
+				fmt.tprintf("No process matches “%s”", strings.to_string(s.query)),
+				"Search looks at names, pids, ports and the whole command line.",
+			)
 		} else {
 			process_rows(ui, s, entries[:], .Overview)
 		}
@@ -126,7 +146,17 @@ overview :: proc(ui: ^dui.UI, s: ^State) {
 }
 
 empty :: proc(ui: ^dui.UI, title, note: string) {
-	if dui.column(ui, {width = dui.grow(), height = dui.grow(), align = .Center, justify = .Center, gap = 6, padding = all(24)}) {
+	if dui.column(
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.grow(),
+			align = .Center,
+			justify = .Center,
+			gap = 6,
+			padding = all(24),
+		},
+	) {
 		ui_text(ui, title, INK2, 14, font = .Medium)
 		dui.text(ui, note, {size = 13, color = INK3, align = .Center})
 	}
@@ -134,7 +164,25 @@ empty :: proc(ui: ^dui.UI, title, note: string) {
 
 sort_trigger :: proc(ui: ^dui.UI, s: ^State) {
 	menu_id := gid("sort menu")
-	if dui.row(ui, {position = .Absolute, anchor = {1, 0}, pivot = {1, 0}, offset = {-10, 8}, height = dui.fixed(28), padding = {8, 0, 8, 0}, gap = 6, align = .Center, radius = 6, hover = {fill = CARD}, clickable = true, cursor = .Pointer, role = .Button, label = "Sort"}) {
+	if dui.row(
+		ui,
+		{
+			position = .Absolute,
+			anchor = {1, 0},
+			pivot = {1, 0},
+			offset = {-10, 8},
+			height = dui.fixed(28),
+			padding = {8, 0, 8, 0},
+			gap = 6,
+			align = .Center,
+			radius = 6,
+			hover = {fill = CARD},
+			clickable = true,
+			cursor = .Pointer,
+			role = .Button,
+			label = "Sort",
+		},
+	) {
 		mono(ui, fmt.tprintf("by %s", lower(SORT_NAMES[s.sort])), INK2, 12)
 		dui.svg(ui, s.desc ? SORT_DOWN : SORT_UP, {width = dui.fixed(8), height = dui.fixed(10)})
 	}
@@ -146,19 +194,10 @@ sort_trigger :: proc(ui: ^dui.UI, s: ^State) {
 sort_menu :: proc(ui: ^dui.UI, s: ^State, id: dui.Id) {
 	if dui.menu(ui, {}, {id = id, width = 220, align = .End}) {
 		dui.menu_label(ui, "SORT BY")
-		keys := [Sort]string {
-			.CPU     = "c",
-			.Memory  = "m",
-			.Name    = "n",
-			.PID     = "p",
-			.Threads = "t",
-			.Start   = "s",
-			.User    = "",
-		}
 		for k in Sort {
 			if k == .User do continue
 			dui.scope(ui, int(k))
-			if dui.menu_item(ui, SORT_NAMES[k], {checked = s.sort == k, shortcut = keys[k]}) {
+			if dui.menu_item(ui, SORT_NAMES[k], {checked = s.sort == k}) {
 				if s.sort != k do set_sort(s, k)
 			}
 		}
@@ -176,7 +215,15 @@ cols :: proc(tree: bool) -> Cols {
 	return {mem = 56, bar = 76, cpu = 70}
 }
 
-head_cell :: proc(ui: ^dui.UI, s: ^State, name: string, k: Sort, w: f32, align := dui.Align.End, key: u64) {
+head_cell :: proc(
+	ui: ^dui.UI,
+	s: ^State,
+	name: string,
+	k: Sort,
+	w: f32,
+	align := dui.Align.End,
+	key: u64,
+) {
 	on := s.sort == k
 	box := dui.Box {
 		dir       = .Row,
@@ -192,7 +239,11 @@ head_cell :: proc(ui: ^dui.UI, s: ^State, name: string, k: Sort, w: f32, align :
 		key       = key,
 	}
 	if dui.box(ui, box) {
-		dui.text(ui, name, {font = fonts.semibold, size = 11, color = on ? CORAL : INK3, nowrap = true})
+		dui.text(
+			ui,
+			name,
+			{font = fonts.semibold, size = 11, color = on ? CORAL : INK3, nowrap = true},
+		)
 		if on do dui.svg(ui, s.desc ? SORT_DOWN : SORT_UP, {width = dui.fixed(8), height = dui.fixed(10)})
 	}
 	if dui.interact(ui, ui.last_id).clicked do set_sort(s, k)
@@ -200,7 +251,18 @@ head_cell :: proc(ui: ^dui.UI, s: ^State, name: string, k: Sort, w: f32, align :
 
 list_head :: proc(ui: ^dui.UI, s: ^State, tree: bool) {
 	c := cols(tree)
-	if dui.row(ui, {width = dui.grow(), height = dui.fixed(30), padding = {PAD, 0, 12, 0}, gap = 10, align = .Center, border = LINE, border_sides = {bottom = 1}}) {
+	if dui.row(
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.fixed(30),
+			padding = {PAD, 0, 12, 0},
+			gap = 10,
+			align = .Center,
+			border = LINE,
+			border_sides = {bottom = 1},
+		},
+	) {
 		head_cell(ui, s, "PROCESS", .Name, 0, .Start, 1)
 		if tree {
 			head_cell(ui, s, "USER", .User, c.user, .Start, 2)
@@ -216,7 +278,18 @@ list_head :: proc(ui: ^dui.UI, s: ^State, tree: bool) {
 process_rows :: proc(ui: ^dui.UI, s: ^State, entries: []Entry, tab: Tab) {
 	sel_index := -1
 	for e, i in entries do if e.p != nil && e.p.pid == s.selected do sel_index = i
-	list, ok := dui.rows(ui, len(entries), {width = dui.grow(), height = dui.grow(), estimate = ROW_H, role = .Listbox, label = "Processes", key = u64(tab) + 100})
+	list, ok := dui.rows(
+		ui,
+		len(entries),
+		{
+			width = dui.grow(),
+			height = dui.grow(),
+			estimate = ROW_H,
+			role = .Listbox,
+			label = "Processes",
+			key = u64(tab) + 100,
+		},
+	)
 	if !ok do return
 	s.list_ids[tab] = list.id
 	if s.reveal && sel_index >= 0 {
@@ -235,7 +308,17 @@ process_rows :: proc(ui: ^dui.UI, s: ^State, entries: []Entry, tab: Tab) {
 }
 
 group_row :: proc(ui: ^dui.UI, name: string, count: int, i: int) {
-	if dui.row(ui, {width = dui.grow(), height = dui.fixed(30), padding = {PAD, 8, PAD, 0}, gap = 8, align = .Center, key = u64(i)}) {
+	if dui.row(
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.fixed(30),
+			padding = {PAD, 8, PAD, 0},
+			gap = 8,
+			align = .Center,
+			key = u64(i),
+		},
+	) {
 		dui.text(ui, name, {font = fonts.semibold, size = 11, color = INK3})
 		mono(ui, fmt.tprint(count), INK3, 11)
 		if dui.box(ui, {width = dui.grow(), height = dui.fixed(1), fill = LINE}) {}
@@ -290,7 +373,18 @@ figures :: proc(ui: ^dui.UI, s: ^State, p: ^sys.Proc, c: Cols, gone: bool) {
 	mono(ui, mb(p.mem), INK2, 12.5, dui.fixed(c.mem), .End)
 	meter(ui, f32(f64(p.mem) / f64(max(s.snap.mem.total, 1))) * 8, CORAL, c.bar)
 	cpu_color := p.cpu >= 50 ? CORAL : INK
-	dui.text(ui, fmt.tprintf("%.1f", p.cpu), {font = fonts.mono_medium, size = 13.5, color = cpu_color, nowrap = true, width = dui.fixed(c.cpu), align = .End})
+	dui.text(
+		ui,
+		fmt.tprintf("%.1f", p.cpu),
+		{
+			font = fonts.mono_medium,
+			size = 13.5,
+			color = cpu_color,
+			nowrap = true,
+			width = dui.fixed(c.cpu),
+			align = .End,
+		},
+	)
 }
 
 flat_row :: proc(ui: ^dui.UI, s: ^State, p: ^sys.Proc, i: int) {
@@ -353,7 +447,6 @@ list_keys :: proc(ui: ^dui.UI, s: ^State, entries: []Entry) {
 		s.reveal = true
 	}
 	if dui.key_pressed(ui, .O) do open_folder(s, p.pid)
-	if dui.key_pressed(ui, .R) do restart(s, p.pid)
 }
 
 process_menu :: proc(ui: ^dui.UI, s: ^State) {
@@ -361,15 +454,15 @@ process_menu :: proc(ui: ^dui.UI, s: ^State) {
 		p := find_proc(s, s.menu_pid)
 		if p == nil do p = find_gone(s.menu_pid)
 		if p == nil do return
-		if dui.menu_item(ui, is_pinned(s, p) ? "Unpin" : "Pin", {shortcut = "f"}) do toggle_pin(s, p)
+		if dui.menu_item(ui, is_pinned(s, p) ? "Unpin" : "Pin") do toggle_pin(s, p)
 		if s.tab == .Overview {
-			if dui.menu_item(ui, "Show in Processes", {shortcut = "↵"}) {
+			if dui.menu_item(ui, "Show in Processes") {
 				s.tab = .Processes
 				s.selected = p.pid
 				s.reveal = true
 			}
 		}
-		if dui.menu_item(ui, "Copy PID", {shortcut = "c"}) {
+		if dui.menu_item(ui, "Copy PID") {
 			copy_text(ui, fmt.tprint(p.pid))
 			show_toast(s, fmt.tprintf("Copied %d", p.pid))
 		}
@@ -377,17 +470,14 @@ process_menu :: proc(ui: ^dui.UI, s: ^State) {
 			copy_text(ui, p.args)
 			show_toast(s, "Copied the command")
 		}
-		if dui.menu_item(ui, "Open working folder", {shortcut = "o", disabled = p.exited > 0}) do open_folder(s, p.pid)
+		if dui.menu_item(ui, "Open working folder", {disabled = p.exited > 0}) do open_folder(s, p.pid)
 		if len(p.ports) > 0 {
 			if dui.menu_item(ui, fmt.tprintf("Open localhost:%d", p.ports[0])) do open_port(p.ports[0])
 		}
-		dui.menu_separator(ui)
-		if p.exited > 0 {
-			if dui.menu_item(ui, "Start again", {shortcut = "r"}) do restart(s, p.pid)
-		} else {
-			if dui.menu_item(ui, "Restart", {shortcut = "r"}) do restart(s, p.pid)
-			if dui.menu_item(ui, "Quit", {shortcut = "k"}) do ask_quit(s, p.pid, false)
-			if dui.menu_item(ui, "Force quit", {shortcut = "⇧K", danger = true}) do ask_quit(s, p.pid, true)
+		if p.exited == 0 {
+			dui.menu_separator(ui)
+			if dui.menu_item(ui, "Quit…") do ask_quit(s, p.pid, false)
+			if dui.menu_item(ui, "Force quit…", {danger = true}) do ask_quit(s, p.pid, true)
 		}
 	}
 }
@@ -395,29 +485,21 @@ process_menu :: proc(ui: ^dui.UI, s: ^State) {
 // --- side panes ---
 
 side_panes :: proc(ui: ^dui.UI, s: ^State) {
-	res: dui.Reorder
-	if dui.reorder(ui, &res, {dir = .Column, width = dui.grow(1), height = dui.grow(), gap = 12}, {threshold = 6}) {
-		for kind, i in s.side {
-			dui.scope(ui, int(kind))
-			grow := kind == .Network || kind == .Disk
-			if dui.reorder_item(ui, i, {dir = .Column, width = dui.grow(), height = grow ? dui.grow() : dui.fit()}) {
-				switch kind {
-				case .CPU:
-					cpu_pane(ui, s)
-				case .Memory:
-					mem_pane(ui, s)
-				case .Network:
-					net_pane(ui, s)
-				case .Disk:
-					disk_pane(ui, s)
-				}
-			}
-		}
+	if dui.column(ui, {width = dui.grow(1), height = dui.grow(), gap = 1}) {
+		cpu_pane(ui, s)
+		mem_pane(ui, s)
+		net_pane(ui, s)
+		disk_pane(ui, s)
 	}
-	dui.reorder_apply(&s.side, res)
 }
 
-legend :: proc(ui: ^dui.UI, color: dui.Color, name, value: string, key: u64 = 0, loc := #caller_location) {
+legend :: proc(
+	ui: ^dui.UI,
+	color: dui.Color,
+	name, value: string,
+	key: u64 = 0,
+	loc := #caller_location,
+) {
 	if dui.row(ui, {gap = 6, align = .Center, key = key}, loc) {
 		if dui.box(ui, {width = dui.fixed(8), height = dui.fixed(8), radius = 2, fill = color}) {}
 		ui_text(ui, name, INK2, 13)
@@ -428,10 +510,29 @@ legend :: proc(ui: ^dui.UI, color: dui.Color, name, value: string, key: u64 = 0,
 cpu_pane :: proc(ui: ^dui.UI, s: ^State) {
 	snap := s.snap
 	total := snap.cpu_user + snap.cpu_sys
-	if pane(ui, {title = "CPU", value = fmt.tprintf("%.0f%%", total), value_color = CORAL, width = dui.grow()}) {
+	if pane(
+		ui,
+		{
+			title = "CPU",
+			value = fmt.tprintf("%.0f%%", total),
+			value_color = CORAL,
+			width = dui.grow(),
+		},
+	) {
 		if dui.column(ui, {width = dui.grow(), padding = {PAD, 0, PAD, PAD}, gap = 10}) {
 			n := 150
-			chart(ui, {series = {{values = take(&sys.shared.cpu, n), color = CORAL, fill = 70}, {values = take(&sys.shared.cpu_sys, n), color = CORAL2, fill = 110}}, count = n, max = 100}, height = 64)
+			chart(
+				ui,
+				{
+					series = {
+						{values = take(&sys.shared.cpu, n), color = CORAL, fill = 70},
+						{values = take(&sys.shared.cpu_sys, n), color = CORAL2, fill = 110},
+					},
+					count = n,
+					max = 100,
+				},
+				height = 64,
+			)
 			if dui.row(ui, {gap = 18, align = .Center}) {
 				legend(ui, CORAL, "user", fmt.tprintf("%.0f%%", snap.cpu_user))
 				legend(ui, CORAL2, "system", fmt.tprintf("%.0f%%", snap.cpu_sys))
@@ -466,7 +567,16 @@ cores :: proc(ui: ^dui.UI, snap: ^sys.Snapshot) {
 					i := col * half + k
 					if i >= n do break
 					c := snap.cores[order[i]]
-					if dui.row(ui, {width = dui.grow(), height = dui.fixed(14), gap = 8, align = .Center, key = u64(i) + 1}) {
+					if dui.row(
+						ui,
+						{
+							width = dui.grow(),
+							height = dui.fixed(14),
+							gap = 8,
+							align = .Center,
+							key = u64(i) + 1,
+						},
+					) {
 						mono(ui, names[i], INK3, 11, dui.fixed(26))
 						core_bar(ui, c.user, c.sys)
 						mono(ui, fmt.tprintf("%.0f", c.user + c.sys), INK, 12, dui.fixed(26), .End)
@@ -484,12 +594,12 @@ Bar :: struct {
 core_bar :: proc(ui: ^dui.UI, user, system: f32) {
 	data := new_clone(Bar{user, system}, context.temp_allocator)
 	dui.region(ui, {width = dui.grow(), height = dui.fixed(6)}, proc(ui: ^dui.UI, r: dui.Rect, b: ^Bar) {
-		dui.draw_rect(ui, r, LINE, 2)
-		u := clamp(b.user / 100, 0, 1) * r.w
-		sy := clamp(b.sys / 100, 0, 1 - b.user / 100) * r.w
-		if u + sy > 0 do dui.draw_rect(ui, {r.x, r.y, u + sy, r.h}, CORAL2, 2)
-		if u > 0 do dui.draw_rect(ui, {r.x, r.y, u, r.h}, CORAL, 2)
-	}, data)
+			dui.draw_rect(ui, r, LINE, 2)
+			u := clamp(b.user / 100, 0, 1) * r.w
+			sy := clamp(b.sys / 100, 0, 1 - b.user / 100) * r.w
+			if u + sy > 0 do dui.draw_rect(ui, {r.x, r.y, u + sy, r.h}, CORAL2, 2)
+			if u > 0 do dui.draw_rect(ui, {r.x, r.y, u, r.h}, CORAL, 2)
+		}, data)
 }
 
 Segments :: struct {
@@ -502,18 +612,27 @@ mem_pane :: proc(ui: ^dui.UI, s: ^State) {
 	if pane(ui, {title = "Memory", value = gb(m.used), value_color = PURPLE, width = dui.grow()}) {
 		if dui.column(ui, {width = dui.grow(), padding = {PAD, 2, PAD, PAD}, gap = 12}) {
 			t := f32(max(m.total, 1))
-			seg := new_clone(Segments{{f32(m.app) / t, f32(m.wired) / t, f32(m.compressed) / t, f32(m.cached) / t}, {PURPLE, PURPLE2, PURPLE3, PURPLE4}}, context.temp_allocator)
+			seg := new_clone(
+				Segments {
+					{f32(m.app) / t, f32(m.wired) / t, f32(m.compressed) / t, f32(m.cached) / t},
+					{PURPLE, PURPLE2, PURPLE3, PURPLE4},
+				},
+				context.temp_allocator,
+			)
 			dui.region(ui, {width = dui.grow(), height = dui.fixed(10)}, proc(ui: ^dui.UI, r: dui.Rect, sg: ^Segments) {
-				dui.draw_rect(ui, r, LINE, 3)
-				x := r.x
-				for i in 0 ..< 4 {
-					w := sg.parts[i] * r.w
-					if w <= 0 do continue
-					dui.draw_rect(ui, {x, r.y, max(w - 2, 1), r.h}, sg.cols[i], 2)
-					x += w
-				}
-			}, seg)
-			if dui.row(ui, {gap = 18, align = .Center, wrap = true, row_gap = 6, width = dui.grow()}) {
+					dui.draw_rect(ui, r, LINE, 3)
+					x := r.x
+					for i in 0 ..< 4 {
+						w := sg.parts[i] * r.w
+						if w <= 0 do continue
+						dui.draw_rect(ui, {x, r.y, max(w - 2, 1), r.h}, sg.cols[i], 2)
+						x += w
+					}
+				}, seg)
+			if dui.row(
+				ui,
+				{gap = 18, align = .Center, wrap = true, row_gap = 6, width = dui.grow()},
+			) {
 				legend(ui, PURPLE, "App", mb(m.app), 1)
 				legend(ui, PURPLE2, "Wired", mb(m.wired), 2)
 				legend(ui, PURPLE3, "Compressed", mb(m.compressed), 3)
@@ -522,7 +641,12 @@ mem_pane :: proc(ui: ^dui.UI, s: ^State) {
 			if dui.row(ui, {width = dui.grow(), gap = 12, align = .Center}) {
 				ui_text(ui, "Swap", INK2, 13, dui.fixed(60))
 				meter(ui, f32(f64(m.swap_used) / f64(max(m.swap_total, 1))), PURPLE2, 0)
-				mono(ui, m.swap_total == 0 ? "off" : fmt.tprintf("%.1f / %.1fG", f64(m.swap_used) / (1 << 30), f64(m.swap_total) / (1 << 30)), INK, 12.5)
+				mono(
+					ui,
+					m.swap_total == 0 ? "off" : fmt.tprintf("%.1f / %.1fG", f64(m.swap_used) / (1 << 30), f64(m.swap_total) / (1 << 30)),
+					INK,
+					12.5,
+				)
 			}
 		}
 	}
@@ -533,10 +657,21 @@ net_pane :: proc(ui: ^dui.UI, s: ^State) {
 	meta := snap.main_iface
 	if snap.main_addr != "" do meta = fmt.tprintf("%s · %s", snap.main_iface, snap.main_addr)
 	if pane(ui, {title = "Network", meta = meta, width = dui.grow(), height = dui.grow()}) {
-		if dui.column(ui, {width = dui.grow(), height = dui.grow(), padding = {PAD, 0, PAD, PAD}, gap = 10}) {
+		if dui.column(
+			ui,
+			{width = dui.grow(), height = dui.grow(), padding = {PAD, 0, PAD, PAD}, gap = 10},
+		) {
 			if dui.row(ui, {gap = 18, align = .Center}) {
-				dui.text(ui, fmt.tprintf("↓ %s", rate(snap.down_bps)), {font = fonts.mono_medium, size = 14, color = BLUE})
-				dui.text(ui, fmt.tprintf("↑ %s", rate(snap.up_bps)), {font = fonts.mono_medium, size = 14, color = TEAL})
+				dui.text(
+					ui,
+					fmt.tprintf("↓ %s", rate(snap.down_bps)),
+					{font = fonts.mono_medium, size = 14, color = BLUE},
+				)
+				dui.text(
+					ui,
+					fmt.tprintf("↑ %s", rate(snap.up_bps)),
+					{font = fonts.mono_medium, size = 14, color = TEAL},
+				)
 			}
 			n := 150
 			down := take(&sys.shared.net_down, n)
@@ -544,19 +679,45 @@ net_pane :: proc(ui: ^dui.UI, s: ^State) {
 			top: f32 = 1e4
 			for v in down do top = max(top, v)
 			for v in up do top = max(top, v)
-			chart(ui, {series = {{values = down, color = BLUE, fill = 50}, {values = up, color = TEAL, fill = 70}}, count = n, max = top * 1.15}, height = 0)
+			chart(
+				ui,
+				{
+					series = {
+						{values = down, color = BLUE, fill = 50},
+						{values = up, color = TEAL, fill = 70},
+					},
+					count = n,
+					max = top * 1.15,
+				},
+				height = 0,
+			)
 		}
 	}
 }
 
 disk_pane :: proc(ui: ^dui.UI, s: ^State) {
 	snap := s.snap
-	meta := fmt.tprintf("Macintosh HD · %d / %d GB", snap.disk_used / 1_000_000_000, snap.disk_total / 1_000_000_000)
+	meta := fmt.tprintf(
+		"Macintosh HD · %d / %d GB",
+		snap.disk_used / 1_000_000_000,
+		snap.disk_total / 1_000_000_000,
+	)
 	if pane(ui, {title = "Disk", meta = meta, width = dui.grow(), height = dui.grow()}) {
-		if dui.column(ui, {width = dui.grow(), height = dui.grow(), padding = {PAD, 0, PAD, PAD}, gap = 10}) {
+		if dui.column(
+			ui,
+			{width = dui.grow(), height = dui.grow(), padding = {PAD, 0, PAD, PAD}, gap = 10},
+		) {
 			if dui.row(ui, {gap = 18, align = .Center}) {
-				dui.text(ui, fmt.tprintf("R %s", rate(snap.disk_read)), {font = fonts.mono_medium, size = 14, color = AMBER})
-				dui.text(ui, fmt.tprintf("W %s", rate(snap.disk_write)), {font = fonts.mono_medium, size = 14, color = AMBER})
+				dui.text(
+					ui,
+					fmt.tprintf("R %s", rate(snap.disk_read)),
+					{font = fonts.mono_medium, size = 14, color = AMBER},
+				)
+				dui.text(
+					ui,
+					fmt.tprintf("W %s", rate(snap.disk_write)),
+					{font = fonts.mono_medium, size = 14, color = AMBER},
+				)
 			}
 			n := 150
 			rd := take(&sys.shared.disk_read, n)
@@ -564,7 +725,18 @@ disk_pane :: proc(ui: ^dui.UI, s: ^State) {
 			top: f32 = 1e5
 			for v in rd do top = max(top, v)
 			for v in wr do top = max(top, v)
-			chart(ui, {series = {{values = rd, color = AMBER, fill = 60}, {values = wr, color = dui.Color{0xe3, 0x8b, 0x41, 255}, fill = 0}}, count = n, max = top * 1.15}, height = 0)
+			chart(
+				ui,
+				{
+					series = {
+						{values = rd, color = AMBER, fill = 60},
+						{values = wr, color = dui.Color{0xe3, 0x8b, 0x41, 255}, fill = 0},
+					},
+					count = n,
+					max = top * 1.15,
+				},
+				height = 0,
+			)
 		}
 	}
 }

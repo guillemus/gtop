@@ -1,22 +1,22 @@
 package probe
 
+import sys "../sys"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import sys "../sys"
 import "libs:dui"
 
 Tab :: enum {
 	Overview,
 	Processes,
-	Dev,
+	Ports,
 	Network,
 }
 
 TAB_NAMES := [Tab]string {
 	.Overview  = "Overview",
 	.Processes = "Processes",
-	.Dev       = "Dev",
+	.Ports     = "Ports",
 	.Network   = "Network",
 }
 
@@ -40,15 +40,6 @@ SORT_NAMES := [Sort]string {
 	.User    = "User",
 }
 
-Side_Pane :: enum {
-	CPU,
-	Memory,
-	Network,
-	Disk,
-}
-
-DEFAULT_SIDE :: [4]Side_Pane{.CPU, .Memory, .Network, .Disk}
-
 State :: struct {
 	ui:             ^dui.UI,
 	snap:           ^sys.Snapshot,
@@ -56,14 +47,13 @@ State :: struct {
 	sort:           Sort,
 	desc:           bool,
 	query:          strings.Builder,
-	dev_query:      strings.Builder,
+	ports_query:    strings.Builder,
 	net_query:      strings.Builder,
 	selected:       i32, // pid in Overview and Processes
-	dev_selected:   i32,
-	dev_args:       string, // survives restarts, which change the pid
+	ports_selected: i32,
+	ports_args:     string, // keeps the selection when the pid changes
 	collapsed:      map[i32]bool,
 	expanded:       map[i32]bool,
-	side:           [dynamic]Side_Pane,
 	confirm:        bool,
 	confirm_pid:    i32,
 	confirm_force:  bool,
@@ -81,38 +71,38 @@ State :: struct {
 	list_ids:       [Tab]dui.Id,
 	iface_names:    map[string]string,
 	last_snap_time: f64,
+	history:        History,
 }
 
 state: State
 
 main :: proc() {
 	state.desc = true
-	for k in DEFAULT_SIDE do append(&state.side, k)
 	load_pins(&state)
 	state.iface_names = hardware_ports()
 	sys.start(proc(data: rawptr) {
-		if state.ui != nil do dui.wake_from_thread(state.ui)
-	}, nil)
+			if state.ui != nil do dui.wake_from_thread(state.ui)
+		}, nil)
 
 	config := dui.Config {
-		title           = "probe",
-		size            = {1440, 900},
-		min_size        = {980, 620},
-		styles          = probe_styles(),
-		own_fonts       = true,
-		gpu_setup       = proc(ui: ^dui.UI, renderer: ^dui.Renderer, data: rawptr) {
+		title = "probe",
+		size = {1440, 900},
+		min_size = {980, 620},
+		styles = probe_styles(),
+		own_fonts = true,
+		gpu_setup = proc(ui: ^dui.UI, renderer: ^dui.Renderer, data: rawptr) {
 			load_fonts(ui, renderer, data)
 			ui.styles.menu.shortcut.font = fonts.mono
 			state.ui = ui
 		},
 		custom_titlebar = true,
-		quit_on_close   = true,
-		restore         = true,
-		poll            = proc(ui: ^dui.UI, data: rawptr) -> bool {
+		quit_on_close = true,
+		restore = true,
+		poll = proc(ui: ^dui.UI, data: rawptr) -> bool {
 			state.ui = ui
 			return sync.atomic_load(&sys.shared.fresh)
 		},
-		poll_every      = 1,
+		poll_every = 1,
 	}
 	code := dui.run(config, app, &state)
 	sys.shared.quit = true
@@ -137,23 +127,20 @@ app :: proc(ui: ^dui.UI, s: ^State) {
 	s.now = sys.now()
 	if s.snap == nil do return
 
-	if pid := sync.atomic_exchange(&pending_select, 0); pid != 0 {
-		s.selected = pid
-		s.dev_selected = pid
-	}
 	take_notice(s)
 	keys(ui, s)
+	track_history(ui, s)
 
 	if dui.column(ui, {width = dui.grow(), height = dui.grow(), fill = BG}) {
 		titlebar(ui, s)
-		if dui.row(ui, {width = dui.grow(), height = dui.grow(), padding = {12, 12, 12, 12}, gap = 12}) {
+		if dui.row(ui, {width = dui.grow(), height = dui.grow(), gap = 1, fill = LINE}) {
 			switch s.tab {
 			case .Overview:
 				overview(ui, s)
 			case .Processes:
 				processes(ui, s)
-			case .Dev:
-				dev(ui, s)
+			case .Ports:
+				ports_tab(ui, s)
 			case .Network:
 				network(ui, s)
 			}
@@ -169,30 +156,48 @@ app :: proc(ui: ^dui.UI, s: ^State) {
 titlebar :: proc(ui: ^dui.UI, s: ^State) {
 	leading, height := dui.titlebar_inset(ui)
 	if height < 44 do height = 44
-	if dui.row(ui, {width = dui.grow(), height = dui.fixed(height), padding = {leading + 12, 0, 12, 0}, gap = 14, align = .Center, fill = PANEL, border = LINE, border_sides = {bottom = 1}}) {
+	if dui.row(
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.fixed(height),
+			padding = {leading + 12, 0, 12, 0},
+			gap = 14,
+			align = .Center,
+			fill = BG,
+			border = LINE,
+			border_sides = {bottom = 1},
+		},
+	) {
 		dui.text(ui, "probe", {font = fonts.semibold, size = 15, color = INK})
-		if dui.row(ui, {padding = all(3), gap = 2, radius = 8, fill = BG, border = LINE, border_width = 1, role = .Tab_List, label = "Views"}) {
+		if dui.row(ui, {gap = 4, role = .Tab_List, label = "Views"}) {
 			for t in Tab {
 				on := s.tab == t
 				box := dui.Box {
-					padding   = {14, 5, 14, 5},
-					radius    = 6,
-					fill      = on ? TAB_BG : {},
-					hover     = {fill = on ? TAB_BG : CARD},
+					padding = {14, 5, 14, 5},
+					radius = 6,
+					fill = on ? TAB_BG : {},
+					hover = {fill = on ? TAB_BG : CARD},
 					clickable = true,
-					cursor    = .Pointer,
-					role      = .Tab,
-					label     = TAB_NAMES[t],
-					key       = u64(t) + 1,
+					cursor = .Pointer,
+					role = .Tab,
+					label = TAB_NAMES[t],
+					key = u64(t) + 1,
 				}
 				if dui.box(ui, box) {
-					dui.text(ui, TAB_NAMES[t], {font = on ? fonts.semibold : fonts.medium, size = 13.5, color = on ? INK : INK2})
+					dui.text(
+						ui,
+						TAB_NAMES[t],
+						{
+							font = on ? fonts.semibold : fonts.medium,
+							size = 13.5,
+							color = on ? INK : INK2,
+						},
+					)
 				}
 				if dui.interact(ui, ui.last_id).clicked do s.tab = t
 			}
 		}
-		if dui.box(ui, {width = dui.grow()}) {}
-		mono(ui, "⌘K", INK3, 12)
 	}
 	dui.window_drag_area(ui, dui.interact(ui, ui.last_id).rect)
 }
@@ -209,7 +214,7 @@ keys :: proc(ui: ^dui.UI, s: ^State) {
 	}
 	if dui.shortcut(ui, {.Cmd}, .N1) do s.tab = .Overview
 	if dui.shortcut(ui, {.Cmd}, .N2) do s.tab = .Processes
-	if dui.shortcut(ui, {.Cmd}, .N3) do s.tab = .Dev
+	if dui.shortcut(ui, {.Cmd}, .N3) do s.tab = .Ports
 	if dui.shortcut(ui, {.Cmd}, .N4) do s.tab = .Network
 	if s.palette || s.confirm do return
 	if len(ui.open_layers) > 0 || dui.menu_open(ui, gid("process menu")) || dui.menu_open(ui, gid("sort menu")) do return
@@ -249,8 +254,8 @@ search_name :: proc(t: Tab) -> string {
 	switch t {
 	case .Overview, .Processes:
 		return "process search"
-	case .Dev:
-		return "dev search"
+	case .Ports:
+		return "ports search"
 	case .Network:
 		return "net search"
 	}
@@ -261,8 +266,8 @@ current_query :: proc(s: ^State) -> ^strings.Builder {
 	switch s.tab {
 	case .Overview, .Processes:
 		return &s.query
-	case .Dev:
-		return &s.dev_query
+	case .Ports:
+		return &s.ports_query
 	case .Network:
 		return &s.net_query
 	}
@@ -287,8 +292,25 @@ show_toast :: proc(s: ^State, msg: string) {
 
 toast :: proc(ui: ^dui.UI, s: ^State) {
 	if s.toast == "" || s.now > s.toast_until do return
-	if dui.layer(ui, {anchor = {}, passthrough = true, box = {position = .Absolute, anchor = {0.5, 1}, pivot = {0.5, 1}, offset = {0, -24}}}) {
-		if dui.row(ui, {padding = {14, 8, 14, 8}, radius = 8, fill = TAB_BG, border = LINE2, border_width = 1, shadow = {color = {0, 0, 0, 120}, offset = {0, 6}, blur = 18}}) {
+	if dui.layer(
+		ui,
+		{
+			anchor = {},
+			passthrough = true,
+			box = {position = .Absolute, anchor = {0.5, 1}, pivot = {0.5, 1}, offset = {0, -24}},
+		},
+	) {
+		if dui.row(
+			ui,
+			{
+				padding = {14, 8, 14, 8},
+				radius = 8,
+				fill = TAB_BG,
+				border = LINE2,
+				border_width = 1,
+				shadow = {color = {0, 0, 0, 120}, offset = {0, 6}, blur = 18},
+			},
+		) {
 			ui_text(ui, s.toast, INK, 13)
 		}
 	}

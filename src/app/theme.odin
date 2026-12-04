@@ -32,7 +32,6 @@ RED_BG :: dui.Color{0xf8, 0x51, 0x49, 31}
 STAR_OFF :: `<svg width="13" height="13" viewBox="0 0 13 13"><path d="M6.5 1.2 L8.1 4.5 L11.7 5 L9.1 7.5 L9.7 11.1 L6.5 9.4 L3.3 11.1 L3.9 7.5 L1.3 5 L4.9 4.5 Z" fill="none" stroke="#4d5562" stroke-width="1.1" stroke-linejoin="round"/></svg>`
 STAR_HOVER :: `<svg width="13" height="13" viewBox="0 0 13 13"><path d="M6.5 1.2 L8.1 4.5 L11.7 5 L9.1 7.5 L9.7 11.1 L6.5 9.4 L3.3 11.1 L3.9 7.5 L1.3 5 L4.9 4.5 Z" fill="none" stroke="#8b93a1" stroke-width="1.1" stroke-linejoin="round"/></svg>`
 STAR_ON :: `<svg width="13" height="13" viewBox="0 0 13 13"><path d="M6.5 1.2 L8.1 4.5 L11.7 5 L9.1 7.5 L9.7 11.1 L6.5 9.4 L3.3 11.1 L3.9 7.5 L1.3 5 L4.9 4.5 Z" fill="#f2cc60" stroke="#f2cc60" stroke-width="1.1" stroke-linejoin="round"/></svg>`
-GRIP :: `<svg width="8" height="12" viewBox="0 0 8 12"><circle cx="2" cy="2" r="1.1" fill="#4d5562"/><circle cx="6" cy="2" r="1.1" fill="#4d5562"/><circle cx="2" cy="6" r="1.1" fill="#4d5562"/><circle cx="6" cy="6" r="1.1" fill="#4d5562"/><circle cx="2" cy="10" r="1.1" fill="#4d5562"/><circle cx="6" cy="10" r="1.1" fill="#4d5562"/></svg>`
 MAG :: `<svg width="13" height="13" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4.2" fill="none" stroke="#8b93a1" stroke-width="1.4"/><path d="M8.6 8.6 L12 12" stroke="#8b93a1" stroke-width="1.4" stroke-linecap="round"/></svg>`
 CARET_OPEN :: `<svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 3.8 L5 6.3 L7.5 3.8" fill="none" stroke="#8b93a1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 CARET_CLOSED :: `<svg width="10" height="10" viewBox="0 0 10 10"><path d="M3.8 2.5 L6.3 5 L3.8 7.5" fill="none" stroke="#8b93a1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`
@@ -81,12 +80,36 @@ probe_styles :: proc() -> dui.Styles {
 	s.divider.color = LINE
 
 	v := &s.button.variants
-	v[.Default] = {fill = CARD, border = LINE2, border_width = 1, text = INK, hover = TAB_BG, pressed = LINE2}
+	v[.Default] = {
+		fill         = CARD,
+		border       = LINE2,
+		border_width = 1,
+		text         = INK,
+		hover        = TAB_BG,
+		pressed      = LINE2,
+	}
 	v[.Outline] = v[.Default]
 	v[.Secondary] = v[.Default]
-	v[.Primary] = {fill = BLUE, text = BG, hover = dui.Color{0x9a, 0xd0, 0xff, 255}, pressed = BLUE}
-	v[.Danger] = {fill = RED_BG, border = dui.with_alpha(RED, 110), border_width = 1, text = RED, hover = dui.Color{0xf8, 0x51, 0x49, 50}, pressed = dui.Color{0xf8, 0x51, 0x49, 70}}
-	v[.Ghost] = {text = INK2, hover = CARD, hover_text = INK, pressed = LINE}
+	v[.Primary] = {
+		fill    = BLUE,
+		text    = BG,
+		hover   = dui.Color{0x9a, 0xd0, 0xff, 255},
+		pressed = BLUE,
+	}
+	v[.Danger] = {
+		fill         = RED_BG,
+		border       = dui.with_alpha(RED, 110),
+		border_width = 1,
+		text         = RED,
+		hover        = dui.Color{0xf8, 0x51, 0x49, 50},
+		pressed      = dui.Color{0xf8, 0x51, 0x49, 70},
+	}
+	v[.Ghost] = {
+		text       = INK2,
+		hover      = CARD,
+		hover_text = INK,
+		pressed    = LINE,
+	}
 	s.button.radius = 6
 	s.button.text.size = 13
 	s.button.text.weight = .Medium
@@ -96,7 +119,11 @@ probe_styles :: proc() -> dui.Styles {
 	popup.border = LINE2
 	popup.border_width = 1
 	popup.radius = 8
-	popup.shadow = {color = {0, 0, 0, 140}, offset = {0, 8}, blur = 24}
+	popup.shadow = {
+		color  = {0, 0, 0, 140},
+		offset = {0, 8},
+		blur   = 24,
+	}
 	s.menu.highlight = TAB_BG
 	s.menu.item_text.color = INK
 	s.menu.item_text.size = 13

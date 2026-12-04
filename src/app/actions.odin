@@ -1,16 +1,15 @@
 package probe
 
+import sys "../sys"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:thread"
 import "core:time"
-import sys "../sys"
 import "libs:dui"
 
 // --- pins ---
@@ -24,30 +23,28 @@ Pin :: struct {
 	path: string, // PATH of the process, to start it again the same way
 }
 
-pins_file :: proc() -> string {
-	return fmt.tprintf("%s/Library/Application Support/probe/pins.json", sys_home())
-}
-
 sys_home :: proc() -> string {
 	return os.get_env("HOME", context.temp_allocator)
 }
 
-load_pins :: proc(s: ^State) {
-	data, err := os.read_entire_file(pins_file(), context.allocator)
-	if err != nil do return
-	list: []Pin
-	if json.unmarshal(data, &list) != nil do return
-	for p in list do s.pins[p.key] = p
+// Pins used to be a JSON file. Import it once into the database, then remove it.
+load_pins :: proc(state: ^State) {
+	old_pins_file := fmt.tprintf("%s/Library/Application Support/probe/pins.json", sys_home())
+
+	if data, err := os.read_entire_file(old_pins_file, context.temp_allocator); err == nil {
+		old_pins: []Pin
+		if json.unmarshal(data, &old_pins, allocator = context.temp_allocator) == nil {
+			for pin in old_pins do db_save_pin(pin)
+			_ = os.remove(old_pins_file)
+		}
+	}
+
+	db_load_pins(&state.pins)
 }
 
-save_pins :: proc(s: ^State) {
-	list := make([dynamic]Pin, context.temp_allocator)
-	for _, p in s.pins do append(&list, p)
-	data, err := json.marshal(list[:], {pretty = true}, context.temp_allocator)
-	if err != nil do return
-	dir := filepath.dir(pins_file())
-	os.make_directory_all(dir)
-	_ = os.write_entire_file(pins_file(), data)
+unpin :: proc(state: ^State, key: string) {
+	db_delete_pin(key)
+	delete_key(&state.pins, key)
 }
 
 is_pinned :: proc(s: ^State, p: ^sys.Proc) -> bool {
@@ -56,7 +53,7 @@ is_pinned :: proc(s: ^State, p: ^sys.Proc) -> bool {
 
 toggle_pin :: proc(s: ^State, p: ^sys.Proc) {
 	if p.args in s.pins {
-		delete_key(&s.pins, p.args)
+		unpin(s, p.args)
 		show_toast(s, fmt.tprintf("Unpinned %s", p.name))
 	} else {
 		pin := Pin {
@@ -74,9 +71,9 @@ toggle_pin :: proc(s: ^State, p: ^sys.Proc) {
 			}
 		}
 		s.pins[pin.key] = pin
+		db_save_pin(pin)
 		show_toast(s, fmt.tprintf("Pinned %s", p.name))
 	}
-	save_pins(s)
 }
 
 // --- quitting ---
@@ -101,11 +98,20 @@ confirm_dialog :: proc(ui: ^dui.UI, s: ^State) {
 	if len(kids) == 1 do who = fmt.tprintf("%d and its child %s", p.pid, kids[0])
 	if len(kids) > 1 do who = fmt.tprintf("%d and its %d children", p.pid, len(kids))
 	title := fmt.tprintf("%s %s?", s.confirm_force ? "Force quit" : "Quit", p.name)
-	desc := s.confirm_force ? fmt.tprintf("Stops %s at once. Anything unsaved in them is lost.", who) : fmt.tprintf("Sends a quit signal to %s. Anything unsaved in them is lost. If it hasn't quit after 5 seconds, you can force it.", who)
-	if dui.dialog(ui, &s.confirm, {title = title, description = desc, width = 440, no_close = true, alert = true}) {
+	desc :=
+		s.confirm_force ? fmt.tprintf("Stops %s at once. Anything unsaved in them is lost.", who) : fmt.tprintf("Sends a quit signal to %s. Anything unsaved in them is lost. If it hasn't quit after 5 seconds, you can force it.", who)
+	if dui.dialog(
+		ui,
+		&s.confirm,
+		{title = title, description = desc, width = 440, no_close = true, alert = true},
+	) {
 		if dui.row(ui, {width = dui.grow(), gap = 8, justify = .End, padding = {0, 6, 0, 0}}) {
-			if act_button(ui, {label = "Cancel", hint = "esc"}) do s.confirm = false
-			if act_button(ui, {label = s.confirm_force ? "Force quit" : "Quit", hint = "↵", variant = .Danger}) || dui.key_pressed(ui, .Enter) {
+			if act_button(ui, {label = "Cancel"}) do s.confirm = false
+			if act_button(
+				   ui,
+				   {label = s.confirm_force ? "Force quit" : "Quit", variant = .Danger},
+			   ) ||
+			   dui.key_pressed(ui, .Enter) {
 				quit_process(s, p, s.confirm_force)
 				s.confirm = false
 			}
@@ -133,7 +139,7 @@ quit_process :: proc(s: ^State, p: ^sys.Proc, force: bool) {
 			if posix.kill(posix.pid_t(chk.pid), .NONE) == .OK {
 				sync.lock(&notice_lock)
 				delete(notice)
-				notice = fmt.aprintf("%s hasn't quit after 5 seconds. Press ⇧K to force it.", chk.name)
+				notice = fmt.aprintf("%s hasn't quit after 5 seconds. You can force quit it now.", chk.name)
 				sync.unlock(&notice_lock)
 				if state.ui != nil do dui.wake_from_thread(state.ui)
 			}
@@ -198,7 +204,7 @@ hardware_ports :: proc() -> map[string]string {
 	return out
 }
 
-// --- starting processes with their output captured ---
+// --- output ---
 
 Log_Line :: struct {
 	time: string,
@@ -206,167 +212,13 @@ Log_Line :: struct {
 	err:  bool,
 }
 
-Managed :: struct {
-	pid:     i32,
-	name:    string,
-	log:     string, // file the output goes to
-	exited:  bool,
-	code:    int,
-}
-
-managed_lock: sync.Mutex
-managed: [dynamic]^Managed
-
-managed_for :: proc(pid: i32) -> ^Managed {
-	sync.lock(&managed_lock)
-	defer sync.unlock(&managed_lock)
-	for m in managed do if m.pid == pid do return m
-	return nil
-}
-
-Start_Job :: struct {
-	old_pid: i32, // quit this first, 0 when it isn't running
-	name:    string,
-	exe:     string,
-	argv:    []string,
-	env:     []string,
-	cwd:     string,
-}
-
 foreign import libc "system:System"
 
 @(default_calling_convention = "c")
 foreign libc {
-	posix_spawn_file_actions_init :: proc(fa: ^rawptr) -> c.int ---
-	posix_spawn_file_actions_destroy :: proc(fa: ^rawptr) -> c.int ---
-	posix_spawn_file_actions_addopen :: proc(fa: ^rawptr, fd: c.int, path: cstring, oflag: c.int, mode: u16) -> c.int ---
-	posix_spawn_file_actions_adddup2 :: proc(fa: ^rawptr, fd, newfd: c.int) -> c.int ---
-	posix_spawn_file_actions_addchdir_np :: proc(fa: ^rawptr, path: cstring) -> c.int ---
-	posix_spawnattr_init :: proc(attr: ^rawptr) -> c.int ---
-	posix_spawnattr_setflags :: proc(attr: ^rawptr, flags: c.short) -> c.int ---
-	posix_spawnattr_destroy :: proc(attr: ^rawptr) -> c.int ---
 	@(link_name = "posix_spawn")
 	posix_spawn_c :: proc(pid: ^posix.pid_t, path: cstring, fa: ^rawptr, attr: ^rawptr, argv: [^]cstring, envp: [^]cstring) -> c.int ---
 }
-
-pending_select: i32 // a pid the UI should select, set by start threads
-
-// Restart a running process, or start an exited one, with its output going to a log file probe reads.
-restart :: proc(s: ^State, pid: i32) {
-	job := new(Start_Job)
-	if p := find_proc(s, pid); p != nil {
-		argv, env, ok := sys.environ(pid)
-		if !ok || len(argv) == 0 {
-			show_toast(s, fmt.tprintf("probe can't restart %s: it belongs to another user", p.name))
-			free(job)
-			return
-		}
-		job^ = {old_pid = pid, name = strings.clone(p.name), exe = strings.clone(p.path), argv = argv, env = env, cwd = strings.clone(cwd_of(s, pid))}
-	} else if g := find_gone(pid); g != nil {
-		job.name = strings.clone(g.name)
-		job.cwd = strings.clone(s.cwd_cache[pid] or_else "")
-		if pin, ok := s.pins[g.args]; ok && len(pin.argv) > 0 {
-			job.exe = strings.clone(pin.exe)
-			job.argv = pin.argv
-			job.cwd = strings.clone(pin.cwd)
-			job.env = env_with_path(pin.path)
-		} else {
-			job.exe = "/bin/sh"
-			job.argv = {"/bin/sh", "-c", strings.clone(g.args)}
-			job.env = env_with_path("")
-		}
-	} else {
-		free(job)
-		return
-	}
-	show_toast(s, job.old_pid != 0 ? fmt.tprintf("Restarting %s…", job.name) : fmt.tprintf("Starting %s…", job.name))
-	thread.create_and_start_with_data(job, run_job)
-}
-
-start_pin :: proc(s: ^State, pin: Pin) {
-	if len(pin.argv) == 0 {
-		show_toast(s, "probe doesn't know how this process was started")
-		return
-	}
-	job := new(Start_Job)
-	job^ = {name = strings.clone(pin.name), exe = strings.clone(pin.exe), argv = pin.argv, cwd = strings.clone(pin.cwd), env = env_with_path(pin.path)}
-	show_toast(s, fmt.tprintf("Starting %s…", pin.name))
-	thread.create_and_start_with_data(job, run_job)
-}
-
-env_with_path :: proc(path: string) -> []string {
-	out := make([dynamic]string)
-	for e := posix.environ; e != nil && e[0] != nil; e = e[1:] {
-		v := string(e[0])
-		if path != "" && strings.has_prefix(v, "PATH=") do continue
-		append(&out, strings.clone(v))
-	}
-	if path != "" do append(&out, fmt.aprintf("PATH=%s", path))
-	return out[:]
-}
-
-run_job :: proc(data: rawptr) {
-	job := (^Start_Job)(data)
-	if job.old_pid != 0 {
-		posix.kill(posix.pid_t(job.old_pid), .SIGTERM)
-		for _ in 0 ..< 50 {
-			time.sleep(100 * time.Millisecond)
-			if posix.kill(posix.pid_t(job.old_pid), .NONE) != .OK do break
-		}
-		if posix.kill(posix.pid_t(job.old_pid), .NONE) == .OK do posix.kill(posix.pid_t(job.old_pid), .SIGKILL)
-		time.sleep(300 * time.Millisecond) // let the port free up
-	}
-	dir := fmt.tprintf("%s/Library/Logs/probe", sys_home())
-	os.make_directory_all(dir)
-	safe, _ := strings.replace_all(job.name, "/", "-", context.temp_allocator)
-	safe, _ = strings.replace_all(safe, " ", "", context.temp_allocator)
-	log := fmt.aprintf("%s/%s-%d.log", dir, safe, time.now()._nsec / 1e9)
-
-	fa, attr: rawptr
-	posix_spawn_file_actions_init(&fa)
-	posix_spawnattr_init(&attr)
-	posix_spawnattr_setflags(&attr, 0x2) // POSIX_SPAWN_SETPGROUP: its own group, so it outlives probe
-	clog := strings.clone_to_cstring(log, context.temp_allocator)
-	posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", 0, 0)
-	posix_spawn_file_actions_addopen(&fa, 1, clog, 0x0001 | 0x0200 | 0x0008, 0o644) // O_WRONLY|O_CREAT|O_APPEND
-	posix_spawn_file_actions_adddup2(&fa, 1, 2)
-	if job.cwd != "" do posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(job.cwd, context.temp_allocator))
-	argv := make([]cstring, len(job.argv) + 1, context.temp_allocator)
-	for a, i in job.argv do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-	envp := make([]cstring, len(job.env) + 1, context.temp_allocator)
-	for e, i in job.env do envp[i] = strings.clone_to_cstring(e, context.temp_allocator)
-	exe := job.exe != "" ? strings.clone_to_cstring(job.exe, context.temp_allocator) : argv[0]
-	pid: posix.pid_t
-	rc := posix_spawn_c(&pid, exe, &fa, &attr, raw_data(argv), raw_data(envp))
-	posix_spawn_file_actions_destroy(&fa)
-	posix_spawnattr_destroy(&attr)
-	if rc != 0 {
-		sync.lock(&notice_lock)
-		delete(notice)
-		notice = fmt.aprintf("Couldn't start %s: %s", job.name, posix.strerror(posix.Errno(rc)))
-		sync.unlock(&notice_lock)
-		if state.ui != nil do dui.wake_from_thread(state.ui)
-		return
-	}
-	m := new(Managed)
-	m^ = {pid = i32(pid), name = job.name, log = log}
-	sync.lock(&managed_lock)
-	append(&managed, m)
-	sync.unlock(&managed_lock)
-	sync.atomic_store(&pending_select, i32(pid))
-	if state.ui != nil do dui.wake_from_thread(state.ui)
-
-	status: c.int
-	posix.waitpid(pid, &status, {})
-	sync.lock(&managed_lock)
-	m.exited = true
-	if posix.WIFEXITED(status) do m.code = int(posix.WEXITSTATUS(status))
-	else if posix.WIFSIGNALED(status) do m.code = 128 + int(posix.WTERMSIG(status))
-	sync.unlock(&managed_lock)
-	if state.ui != nil do dui.wake_from_thread(state.ui)
-}
-
-// --- reading output ---
 
 Log_View :: struct {
 	path:  string,
@@ -379,7 +231,6 @@ log_views: map[string]^Log_View
 
 // The output of a process: its log file when stdout goes to one.
 log_source :: proc(s: ^State, pid: i32) -> string {
-	if m := managed_for(pid); m != nil do return m.log
 	path := sys.fd_path(pid, 1, context.temp_allocator)
 	if path == "" || strings.has_prefix(path, "/dev/") do return ""
 	return path
@@ -446,7 +297,12 @@ local_offset :: proc() -> time.Duration {
 
 is_error :: proc(line: string) -> bool {
 	l := strings.to_lower(line, context.temp_allocator)
-	return strings.contains(l, "error") || strings.contains(l, "panic") || strings.contains(l, "failed") || strings.contains(l, "exception")
+	return(
+		strings.contains(l, "error") ||
+		strings.contains(l, "panic") ||
+		strings.contains(l, "failed") ||
+		strings.contains(l, "exception") \
+	)
 }
 
 // Drops terminal colour codes.
@@ -470,21 +326,19 @@ strip_ansi :: proc(s: string) -> string {
 	return strings.to_string(b)
 }
 
-log_lines :: proc(ui: ^dui.UI, m: ^Managed, last: int) {
-	v := read_log(&state, m.log)
-	start := max(0, len(v.lines) - last)
-	for line, i in v.lines[start:] {
-		dui.scope(ui, i)
-		log_row(ui, line)
-	}
-	if m.exited {
-		log_row(ui, {text = fmt.tprintf("process exited with code %d", m.code), err = m.code != 0})
-	}
-}
-
 log_row :: proc(ui: ^dui.UI, line: Log_Line, loc := #caller_location) {
 	if dui.row(ui, {width = dui.grow(), gap = 14}, loc) {
 		if line.time != "" do mono(ui, line.time, INK3, 12.5, dui.fixed(64))
-		dui.text(ui, line.text, {font = fonts.mono, size = 12.5, color = line.err ? CORAL : INK, width = dui.grow(), selectable = true})
+		dui.text(
+			ui,
+			line.text,
+			{
+				font = fonts.mono,
+				size = 12.5,
+				color = line.err ? CORAL : INK,
+				width = dui.grow(),
+				selectable = true,
+			},
+		)
 	}
 }
