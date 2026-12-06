@@ -4,6 +4,7 @@ package dui
 
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import sdl "libs/sdl3"
 
 Gpu_Texture :: struct {
@@ -168,6 +169,7 @@ ensure_cmd :: proc(renderer: ^Renderer) -> ^sdl.GPUCommandBuffer {
 	if renderer.fence != nil {
 		wait_start := real_ms()
 		_ = sdl.WaitForGPUFences(renderer.device, true, &renderer.fence, 1)
+		tick("after fence wait")
 		renderer.sched.waited += real_ms() - wait_start
 		sdl.ReleaseGPUFence(renderer.device, renderer.fence)
 		renderer.fence = nil
@@ -716,6 +718,18 @@ gpu_pass_begin :: proc(
 
 		grow_buffer(renderer, &renderer.instances, &renderer.instances_cap, size, {.VERTEX})
 		instance_bytes := ([^]u8)(instances)[:size]
+		{
+			list := ([^]Instance)(instances)[:size / size_of(Instance)]
+			kinds: [8]int
+			big := 0
+			drop := os.get_env("DUI_DROP_KIND", context.temp_allocator)
+			for &inst in list {
+				if drop != "" && (drop == "all" || fmt.tprint(inst.meta[0]) == drop) do inst.rect.zw = 0
+				kinds[min(int(inst.meta[0]), 7)] += 1
+				if inst.rect.z * inst.rect.w > 1000 * 1000 do big += 1
+			}
+			tick(fmt.tprintf("pass kinds %v, %d quads over 1M px", kinds, big))
+		}
 		stage_buffer(renderer, renderer.instances, u32(offset), instance_bytes, offset == 0)
 		renderer.instances_used = offset + size
 		renderer.instances_frame = renderer.frame
@@ -869,6 +883,7 @@ gpu_draw :: proc(renderer: ^Renderer, first, count: i32, textures: [^]u32, textu
 
 	sdl.BindGPUFragmentSamplers(renderer.pass, 0, &bindings[0], len(bindings))
 	sdl.DrawGPUPrimitives(renderer.pass, 4, u32(count), 0, u32(first))
+	tick(fmt.tprintf("after draw of %d instances, %d textures", count, texture_count))
 }
 
 // In an open pass: whether what is drawn next replaces what it covers instead of blending over it.
@@ -1007,8 +1022,10 @@ download_pixels :: proc(renderer: ^Renderer, download: Readback) -> (pixels: []u
 }
 
 gpu_end_frame :: proc(renderer: ^Renderer, show := true) {
+	tick("end frame")
 	command_buffer := ensure_cmd(renderer)
 	flush_uploads(renderer)
+	tick("end frame uploads")
 	if !renderer.main.cleared {
 		gpu_clear_target(renderer, &renderer.main)
 	}
@@ -1050,5 +1067,6 @@ gpu_end_frame :: proc(renderer: ^Renderer, show := true) {
 		_ = sdl.SubmitGPUCommandBuffer(command_buffer)
 	}
 
+	tick("after submit")
 	release_doomed(renderer)
 }

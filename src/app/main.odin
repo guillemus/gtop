@@ -1,7 +1,9 @@
 package probe
 
 import sys "../sys"
+import "core:fmt"
 import "core:os"
+import "core:time"
 import "core:strings"
 import "core:sync"
 import "libs:dui"
@@ -76,8 +78,19 @@ State :: struct {
 
 state: State
 
+// Temporary, to track down GPU memory
+gpu_renderer: ^dui.Renderer
+gpu_reported: time.Time
+
 main :: proc() {
+	mtl_trace_install()
+	dui.gpu_debug_tick = mtl_footprint_tick
 	state.desc = true
+	switch os.get_env("GTOP_TAB", context.temp_allocator) {
+	case "1": state.tab = .Processes
+	case "2": state.tab = .Ports
+	case "3": state.tab = .Network
+	}
 	load_pins(&state)
 	state.iface_names = hardware_ports()
 	sys.start(proc(data: rawptr) {
@@ -94,12 +107,20 @@ main :: proc() {
 			load_fonts(ui, renderer, data)
 			ui.styles.menu.shortcut.font = fonts.mono
 			state.ui = ui
+			gpu_renderer = renderer
+			mtl_frame = &renderer.frame
 		},
 		custom_titlebar = true,
+		hidden = os.get_env("GTOP_HIDDEN", context.temp_allocator) != "",
 		quit_on_close = true,
 		restore = true,
 		poll = proc(ui: ^dui.UI, data: rawptr) -> bool {
 			state.ui = ui
+			if gpu_renderer != nil && time.since(gpu_reported) > 5 * time.Second {
+				gpu_reported = time.now()
+				fmt.eprintln(dui.gpu_memory_report(gpu_renderer))
+				mtl_trace_summary()
+			}
 			return sync.atomic_load(&sys.shared.fresh)
 		},
 		poll_every = 1,
@@ -120,6 +141,8 @@ take_snapshot :: proc(s: ^State) {
 }
 
 app :: proc(ui: ^dui.UI, s: ^State) {
+	mtl_footprint_tick("app")
+	defer mtl_footprint_tick("app end")
 	state.ui = ui
 	sync.lock(&sys.shared.lock)
 	defer sync.unlock(&sys.shared.lock)
@@ -134,7 +157,7 @@ app :: proc(ui: ^dui.UI, s: ^State) {
 	if dui.column(ui, {width = dui.grow(), height = dui.grow(), fill = BG}) {
 		titlebar(ui, s)
 		if dui.row(ui, {width = dui.grow(), height = dui.grow(), gap = 1, fill = LINE}) {
-			switch s.tab {
+			if os.get_env("GTOP_EMPTY", context.temp_allocator) == "" do switch s.tab {
 			case .Overview:
 				overview(ui, s)
 			case .Processes:
