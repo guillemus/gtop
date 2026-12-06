@@ -299,7 +299,7 @@ live_details :: proc(ui: ^dui.UI, s: ^State, p: ^sys.Proc) {
 			ui_text(ui, fmt.tprintf("Owned by %s", p.user), INK, 13.5, font = .Medium)
 			dui.text(
 				ui,
-				"macOS only lets probe read CPU, memory and files of your own processes.",
+				"macOS only lets gtop read CPU, memory and files of your own processes.",
 				{size = 13, color = INK2, width = dui.grow()},
 			)
 		}

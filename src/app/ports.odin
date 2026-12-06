@@ -246,8 +246,8 @@ output_pane :: proc(ui: ^dui.UI, s: ^State, sv: ^Server) {
 			if alive {
 				where_ := sys.fd_path(p.pid, 1, context.temp_allocator)
 				dest :=
-					where_ != "" ? fmt.tprintf("It writes to %s.", where_) : "It writes somewhere probe can't read."
-				empty(ui, "probe can't read this output", dest)
+					where_ != "" ? fmt.tprintf("It writes to %s.", where_) : "It writes somewhere gtop can't read."
+				empty(ui, "gtop can't read this output", dest)
 			} else {
 				empty(ui, "Not running", "")
 			}

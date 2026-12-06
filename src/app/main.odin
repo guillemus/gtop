@@ -85,7 +85,7 @@ main :: proc() {
 		}, nil)
 
 	config := dui.Config {
-		title = "probe",
+		title = "gtop",
 		size = {1440, 900},
 		min_size = {980, 620},
 		styles = probe_styles(),
@@ -169,7 +169,7 @@ titlebar :: proc(ui: ^dui.UI, s: ^State) {
 			border_sides = {bottom = 1},
 		},
 	) {
-		dui.text(ui, "probe", {font = fonts.semibold, size = 15, color = INK})
+		dui.text(ui, "gtop", {font = fonts.semibold, size = 15, color = INK})
 		if dui.row(ui, {gap = 4, role = .Tab_List, label = "Views"}) {
 			for t in Tab {
 				on := s.tab == t

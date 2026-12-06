@@ -179,7 +179,7 @@ run_detached :: proc(argv: ..string) {
 open_folder :: proc(s: ^State, pid: i32) {
 	dir := cwd_of(s, pid)
 	if dir == "" {
-		show_toast(s, "probe can't see this process's working folder")
+		show_toast(s, "gtop can't see this process's working folder")
 		return
 	}
 	run_detached("/usr/bin/open", dir)

@@ -33,7 +33,7 @@ network :: proc(ui: ^dui.UI, s: ^State) {
 					mono(
 						ui,
 						fmt.tprintf(
-							"since probe started  ↓ %s · ↑ %s",
+							"since gtop started  ↓ %s · ↑ %s",
 							bytes_total(snap.session_in),
 							bytes_total(snap.session_out),
 						),
@@ -154,7 +154,7 @@ connections :: proc(ui: ^dui.UI, s: ^State) {
 			empty(
 				ui,
 				q != "" ? fmt.tprintf("No connection matches “%s”", strings.to_string(s.net_query)) : "No connections",
-				"probe sees the sockets of your own processes.",
+				"gtop sees the sockets of your own processes.",
 			)
 			return
 		}

@@ -5,26 +5,26 @@ odin = "dev-2026-11a"
 COLLECTIONS = "-collection:libs={{config_root}}/libs"
 
 [tasks.build]
-description = "Build the optimized app into build/probe"
-run = "odin build src/app $COLLECTIONS -out:build/probe -o:speed -debug"
+description = "Build the optimized app into build/gtop"
+run = "odin build src/app $COLLECTIONS -out:build/gtop -o:speed -debug"
 
 [tasks."build:dev"]
-description = "Build unoptimized into build/probe-dev"
-run = "odin build src/app $COLLECTIONS -out:build/probe-dev -o:none -debug -define:DUI_TEST=true"
+description = "Build unoptimized into build/gtop-dev"
+run = "odin build src/app $COLLECTIONS -out:build/gtop-dev -o:none -debug -define:DUI_TEST=true"
 
 [tasks."build:test"]
-description = "Build optimized with dui's script steps (--dui-do) into build/probe-test"
-run = "odin build src/app $COLLECTIONS -out:build/probe-test -o:speed -define:DUI_TEST=true"
+description = "Build optimized with dui's script steps (--dui-do) into build/gtop-test"
+run = "odin build src/app $COLLECTIONS -out:build/gtop-test -o:speed -define:DUI_TEST=true"
 
 [tasks.dev]
 description = "Build unoptimized and open the app"
 depends = ["build:dev"]
-run = "./build/probe-dev"
+run = "./build/gtop-dev"
 
 [tasks.open]
 description = "Build optimized and open the app"
 depends = ["build"]
-run = "./build/probe"
+run = "./build/gtop"
 
 [tasks.sys]
 description = "Print one round of the sampler's output"
@@ -49,3 +49,17 @@ run = "tools/libs-sync.nu"
 [tasks.clean]
 description = "Remove build/"
 run = "rm -rf build"
+
+[tasks.icon]
+description = "Compile assets/gtop.icon into assets/Assets.car and assets/gtop.icns (needs Xcode)"
+run = "tools/icon.nu"
+
+[tasks."build:app"]
+description = "Package the optimized app and the licenses into build/gtop.app"
+depends = ["build"]
+run = "tools/bundle.nu"
+
+[tasks."app:install"]
+description = "Install gtop.app into /Applications"
+depends = ["build:app"]
+run = "tools/install.nu"
