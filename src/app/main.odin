@@ -84,7 +84,6 @@ gpu_reported: time.Time
 
 main :: proc() {
 	mtl_trace_install()
-	dui.gpu_debug_tick = mtl_footprint_tick
 	state.desc = true
 	switch os.get_env("GTOP_TAB", context.temp_allocator) {
 	case "1": state.tab = .Processes
@@ -118,7 +117,8 @@ main :: proc() {
 			state.ui = ui
 			if gpu_renderer != nil && time.since(gpu_reported) > 5 * time.Second {
 				gpu_reported = time.now()
-				fmt.eprintln(dui.gpu_memory_report(gpu_renderer))
+				instances, uploads := dui.stream_buffer_bytes(gpu_renderer)
+				fmt.eprintfln("[dui] stream buffers: instances %d, uploads %d bytes", instances, uploads)
 				mtl_trace_summary()
 			}
 			return sync.atomic_load(&sys.shared.fresh)
