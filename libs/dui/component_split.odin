@@ -33,7 +33,7 @@ Splitter_Draw :: struct {
 
 @(private)
 splitter_draw :: proc(ui: ^UI, node: ^Node) {
-	data := (^Splitter_Draw)(node.draw_data)
+	data := (^Splitter_Draw)(ui.node_extras[node.extra_idx].draw_data)
 	rect := node_rect(node)
 
 	thickness: f32 = 1
@@ -44,9 +44,19 @@ splitter_draw :: proc(ui: ^UI, node: ^Node) {
 	}
 
 	if data.across {
-		draw_rect(ui, {rect.x, rect.y + (rect.h - thickness) / 2, rect.w, thickness}, color, thickness / 2)
+		draw_rect(
+			ui,
+			{rect.x, rect.y + (rect.h - thickness) / 2, rect.w, thickness},
+			color,
+			thickness / 2,
+		)
 	} else {
-		draw_rect(ui, {rect.x + (rect.w - thickness) / 2, rect.y, thickness, rect.h}, color, thickness / 2)
+		draw_rect(
+			ui,
+			{rect.x + (rect.w - thickness) / 2, rect.y, thickness, rect.h},
+			color,
+			thickness / 2,
+		)
 	}
 }
 
@@ -73,7 +83,13 @@ splitter :: proc(ui: ^UI, size: ^f32, options: Splitter, loc := #caller_location
 	sign: f32 = 1
 	if options.secondary do sign = -1
 
-	set_size :: proc(size: ^f32, collapsed: ^bool, value: f32, shut: bool, min_size, max_size: f32) -> bool {
+	set_size :: proc(
+		size: ^f32,
+		collapsed: ^bool,
+		value: f32,
+		shut: bool,
+		min_size, max_size: f32,
+	) -> bool {
 		next := clamp(value, min_size, max_size)
 		was_shut := collapsed != nil && collapsed^
 		changed := next != size^ || was_shut != shut
@@ -94,7 +110,14 @@ splitter :: proc(ui: ^UI, size: ^f32, options: Splitter, loc := #caller_location
 		}
 	} else if ui.active == id && ui.pointer.down[.Left] && !split.cancelled {
 		if key_pressed(ui, .Escape) {
-			changed = set_size(size, options.collapsed, split.from, split.from_shut, min_size, max_size)
+			changed = set_size(
+				size,
+				options.collapsed,
+				split.from,
+				split.from_shut,
+				min_size,
+				max_size,
+			)
 			split.cancelled = true
 		} else if pointer_moved(ui) {
 			delta := pointer_pos(ui) - ui.pointer.press_pos
@@ -144,10 +167,24 @@ splitter :: proc(ui: ^UI, size: ^f32, options: Splitter, loc := #caller_location
 			if mods == {} do amount = step
 
 			if key_pressed(ui, more, mods) {
-				changed |= set_size(size, options.collapsed, size^ + amount, false, min_size, max_size)
+				changed |= set_size(
+					size,
+					options.collapsed,
+					size^ + amount,
+					false,
+					min_size,
+					max_size,
+				)
 			}
 			if key_pressed(ui, less, mods) {
-				changed |= set_size(size, options.collapsed, size^ - amount, false, min_size, max_size)
+				changed |= set_size(
+					size,
+					options.collapsed,
+					size^ - amount,
+					false,
+					min_size,
+					max_size,
+				)
 			}
 		}
 
@@ -158,12 +195,26 @@ splitter :: proc(ui: ^UI, size: ^f32, options: Splitter, loc := #caller_location
 			changed |= set_size(size, options.collapsed, max_size, false, min_size, max_size)
 		}
 		if entered {
-			changed |= set_size(size, options.collapsed, size^, !options.collapsed^, min_size, max_size)
+			changed |= set_size(
+				size,
+				options.collapsed,
+				size^,
+				!options.collapsed^,
+				min_size,
+				max_size,
+			)
 		}
 	}
 
 	if ui.a11y_step_id == id {
-		changed |= set_size(size, options.collapsed, size^ + f32(ui.a11y_step) * step, false, min_size, max_size)
+		changed |= set_size(
+			size,
+			options.collapsed,
+			size^ + f32(ui.a11y_step) * step,
+			false,
+			min_size,
+			max_size,
+		)
 		ui.a11y_step_id = 0
 	}
 
@@ -192,17 +243,17 @@ splitter :: proc(ui: ^UI, size: ^f32, options: Splitter, loc := #caller_location
 	}
 
 	node_idx := add_node(ui, id, .Box, box)
-	node := &ui.nodes[node_idx]
-	node.a11y.orientation = .Vertical
+	node_a11y := node_a11y_mut(ui, &ui.nodes[node_idx])
+	node_a11y.orientation = .Vertical
 	if options.horizontal {
-		node.a11y.orientation = .Horizontal
+		node_a11y.orientation = .Horizontal
 	}
 
-	node.a11y.num = f64(size^)
-	node.a11y.min = f64(min_size)
-	node.a11y.max = f64(max_size)
+	node_a11y.num = f64(size^)
+	node_a11y.min = f64(min_size)
+	node_a11y.max = f64(max_size)
 	if collapsible && options.collapsed^ {
-		node.a11y.num = f64(min_size)
+		node_a11y.num = f64(min_size)
 	}
 
 	data := new(Splitter_Draw, ui.temp)
@@ -212,8 +263,7 @@ splitter :: proc(ui: ^UI, size: ^f32, options: Splitter, loc := #caller_location
 		strong = result.hovered || ui.active == id || result.focus_visible,
 		across = options.horizontal,
 	}
-	node.draw = splitter_draw
-	node.draw_data = data
+	node_set_draw(ui, node_idx, splitter_draw, data)
 
 	ui.last_id = id
 	ui.last_node = node_idx

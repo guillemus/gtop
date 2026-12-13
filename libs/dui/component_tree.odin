@@ -191,7 +191,9 @@ tree_collapse :: proc(ui: ^UI, tree_ctx: ^Tree_Ctx, key: u64, id: Id, deep: bool
 		}
 	}
 
-	if state.cursor != key && state.cursor != 0 && tree_descends(tree_ctx.memory, state.cursor, key) {
+	if state.cursor != key &&
+	   state.cursor != 0 &&
+	   tree_descends(tree_ctx.memory, state.cursor, key) {
 		had_focus := ui.focus == sub_id(tree_ctx.id, state.cursor)
 		if tree_selected(state, state.cursor) && !tree_ctx.options.multi {
 			clear(&state.selected)
@@ -382,7 +384,9 @@ tree_build_row :: proc(ui: ^UI, tree_ctx: ^Tree_Ctx, row_idx: int) {
 		fill = style.row.selected
 	} else if highlighted {
 		fill = style.row.highlight
-	} else if tree_ctx.memory.dragging && tree_ctx.memory.over == row.key && tree_drop_ok(tree_ctx, row.key) {
+	} else if tree_ctx.memory.dragging &&
+	   tree_ctx.memory.over == row.key &&
+	   tree_drop_ok(tree_ctx, row.key) {
 		fill = style.drop
 	}
 
@@ -414,16 +418,16 @@ tree_build_row :: proc(ui: ^UI, tree_ctx: ^Tree_Ctx, row_idx: int) {
 	node_idx := enter_node(ui, row.id, row_box, {.Roving_Item})
 	row.node = node_idx
 
-	node := &ui.nodes[node_idx]
-	node.a11y.place.level = row.level
+	row_a11y := node_a11y_mut(ui, &ui.nodes[node_idx])
+	row_a11y.place.level = row.level
 	if selected {
-		node.a11y.states += {.Selected}
+		row_a11y.states += {.Selected}
 	}
 	if row.branch {
 		if row.expanded {
-			node.a11y.states += {.Expanded}
+			row_a11y.states += {.Expanded}
 		} else {
-			node.a11y.states += {.Collapsed}
+			row_a11y.states += {.Collapsed}
 		}
 	}
 	if row.key == state.cursor || (state.cursor == 0 && selected) {
@@ -456,7 +460,7 @@ tree_build_row :: proc(ui: ^UI, tree_ctx: ^Tree_Ctx, row_idx: int) {
 
 	label_idx := add_node(ui, sub_id(row.id, 3), .Text, {width = grow()})
 	set_text(ui, label_idx, row.label)
-	ui.nodes[label_idx].wrap = false
+	ui.nodes[label_idx].bits -= {.Wrap}
 	leave(ui)
 }
 
@@ -708,7 +712,9 @@ tree_drag :: proc(ui: ^UI, tree_ctx: ^Tree_Ctx) {
 	}
 	if memory.drag == 0 do return
 
-	if !memory.dragging && pointer.down[.Left] && vlen(pointer_pos(ui) - memory.drag_from) >= TREE_DRAG_THRESHOLD {
+	if !memory.dragging &&
+	   pointer.down[.Left] &&
+	   vlen(pointer_pos(ui) - memory.drag_from) >= TREE_DRAG_THRESHOLD {
 		memory.dragging = true
 		ui.dirty = true
 	}
@@ -786,7 +792,7 @@ tree_end :: proc(ui: ^UI, state: ^Tree_State, options: Tree, loc: runtime.Source
 	for row, row_idx in tree_ctx.rows {
 		if row.node < 0 do continue
 
-		place := &ui.nodes[row.node].a11y.place
+		place := &node_a11y_mut(ui, &ui.nodes[row.node]).place
 		place.pos = places[row_idx]
 		parent_slot := row.parent + 1
 		place.set_size = counts[parent_slot]
@@ -805,7 +811,11 @@ tree_end :: proc(ui: ^UI, state: ^Tree_State, options: Tree, loc: runtime.Source
 		tree_keys(ui, tree_ctx, focus_idx)
 	}
 
-	ui.nodes[tree_ctx.content].box.height = fixed(f32(len(tree_ctx.rows)) * tree_ctx.style.row_height)
+	node_set_height(
+		ui,
+		&ui.nodes[tree_ctx.content],
+		fixed(f32(len(tree_ctx.rows)) * tree_ctx.style.row_height),
+	)
 	leave(ui)
 	scroll_finish(ui)
 	ui.last_id = tree_ctx.id

@@ -1,5 +1,6 @@
 package dui
 
+import "base:intrinsics"
 import "core:slice"
 import "core:unicode/utf8"
 
@@ -37,7 +38,13 @@ Bidi_Run :: struct {
 
 has_rtl :: proc(text: string) -> bool {
 	text_len := len(text)
-	for i := 0; i < text_len; i += 1 {
+	ptr := raw_data(text)
+	i := 0
+	for ; i + 8 <= text_len; i += 8 {
+		w := intrinsics.unaligned_load((^u64)(uintptr(ptr) + uintptr(i)))
+		if w & 0x8080808080808080 != 0 do break
+	}
+	for ; i < text_len; i += 1 {
 		lead := text[i]
 		if lead < 0xD6 do continue
 
@@ -68,7 +75,14 @@ has_rtl :: proc(text: string) -> bool {
 				b1 := text[i + 1]
 				b2 := text[i + 2]
 				switch {
-				case b1 == 0xAC && b2 >= 0x9D, b1 >= 0xAD && b1 <= 0xB7, b1 == 0xB9 && b2 >= 0xB0, b1 == 0xBA:
+				case b1 == 0xAC &&
+				     b2 >= 0x9D,
+				     b1 >= 0xAD &&
+				     b1 <= 0xB7,
+				     b1 == 0xB9 &&
+				     b2 >= 0xB0,
+				     b1 ==
+				     0xBA:
 					return true
 				case b1 == 0xBB && b2 < 0xBF:
 					return true
@@ -259,7 +273,12 @@ strong_of :: proc(class: Bidi_Class) -> Bidi_Class {
 	return .ON
 }
 
-bidi_levels :: proc(text: string, dir: Text_Dir, levels: []u8, allocator := context.temp_allocator) -> u8 {
+bidi_levels :: proc(
+	text: string,
+	dir: Text_Dir,
+	levels: []u8,
+	allocator := context.temp_allocator,
+) -> u8 {
 	count := utf8.rune_count_in_string(text)
 	classes := make([]Bidi_Class, count, allocator)
 	defer delete(classes, allocator)
@@ -478,7 +497,10 @@ shape_bidi :: proc(ui: ^UI, font: Font, size: f32, text: string, dir: Text_Dir) 
 
 		run := shape(ui, font, size, text[run_start:run_end], level & 1 == 1)
 		for cluster in run.clusters {
-			append(&shaped.clusters, Cluster{offset = i32(run_start) + cluster.offset, x = pen, w = cluster.w})
+			append(
+				&shaped.clusters,
+				Cluster{offset = i32(run_start) + cluster.offset, x = pen, w = cluster.w},
+			)
 			pen += cluster.w
 		}
 		run_start = run_end
@@ -549,7 +571,14 @@ bidi_line :: proc(
 			run_end += 1
 		}
 
-		append(&runs, Bidi_Run{start = line.para_start + run_start, end = line.para_start + run_end, level = level})
+		append(
+			&runs,
+			Bidi_Run {
+				start = line.para_start + run_start,
+				end = line.para_start + run_end,
+				level = level,
+			},
+		)
 		run_start = run_end
 	}
 

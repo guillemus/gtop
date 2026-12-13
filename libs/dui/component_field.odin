@@ -7,6 +7,8 @@ import "core:unicode"
 import "core:unicode/utf8"
 
 UNDO_LIMIT :: 200
+// Bytes of undo history a field keeps; its newest step is kept even past it.
+UNDO_BYTES :: 1 << 20
 UNDO_MERGE_TIME :: 1.0
 // A field lays its text out as one line, so a pasted dump would hang it; Qt's QLineEdit caps it alike.
 FIELD_MAX_LEN :: 32767
@@ -85,12 +87,25 @@ Scroll_Req :: enum u8 {
 	Center,
 }
 
-Undo_Entry :: struct {
-	text:     string,
+Undo_Caret :: struct {
 	anchor:   int,
 	head:     int,
 	upstream: bool,
 	after:    bool,
+}
+
+// One replacement: bytes at ..< at + len(removed) became inserted.
+Undo_Edit :: struct {
+	at:       int,
+	removed:  [dynamic]u8,
+	inserted: [dynamic]u8,
+}
+
+// The edits of one undo step, in the order they were made.
+Undo_Step :: struct {
+	edits:  [dynamic]Undo_Edit,
+	before: Undo_Caret,
+	after:  Undo_Caret,
 }
 
 Edit_State :: struct {
@@ -101,8 +116,11 @@ Edit_State :: struct {
 	scroll:      Vec2,
 	compose:     [dynamic]u8,
 	compose_at:  int,
-	undo:        [dynamic]Undo_Entry,
-	redo:        [dynamic]Undo_Entry,
+	undo:        [dynamic]Undo_Step,
+	redo:        [dynamic]Undo_Step,
+	undo_bytes:  int,
+	// Of the text the history leads to: the app may change the text between frames.
+	undo_hash:   u64,
 	last_kind:   Edit_Kind,
 	last_time:   f64,
 	last_head:   int,
@@ -134,12 +152,12 @@ Edit_State :: struct {
 @(private)
 edit_destroy :: proc(ui: ^UI, data: rawptr) {
 	edit_state := (^Edit_State)(data)
-	for entry in edit_state.undo {
-		delete(entry.text, ui.allocator)
+	for &step in edit_state.undo {
+		undo_step_free(&step)
 	}
 
-	for entry in edit_state.redo {
-		delete(entry.text, ui.allocator)
+	for &step in edit_state.redo {
+		undo_step_free(&step)
 	}
 
 	delete(edit_state.undo)
@@ -173,7 +191,8 @@ Edit_Ctx :: struct {
 @(private)
 smart_substitute :: proc(text: string, lo: int, typed: string) -> (string, int) {
 	before, _ := utf8.decode_last_rune_in_string(text[:lo])
-	opening := lo == 0 || strings.is_space(before) || strings.contains_rune("([{“‘—–-/", before)
+	opening :=
+		lo == 0 || strings.is_space(before) || strings.contains_rune("([{“‘—–-/", before)
 	switch typed {
 	case "\"":
 		quote := "”"
@@ -285,33 +304,142 @@ push_undo :: proc(edit: ^Edit_Ctx, kind: Edit_Kind) {
 	edit_state := edit.state
 	ui := edit.ui
 
+	undo_check(edit)
+
 	new_kind := kind != edit_state.last_kind || kind == .Other
 	paused := ui.time - edit_state.last_time > UNDO_MERGE_TIME
 	caret_moved := edit_state.head != edit_state.last_head || edit_state.anchor != edit_state.head
-	if new_kind || paused || caret_moved {
-		undo_entry := Undo_Entry {
-			text     = strings.clone(ec_text(edit), ui.allocator),
-			anchor   = edit_state.anchor,
-			head     = edit_state.head,
-			upstream = edit_state.upstream,
-			after    = edit_state.after,
+	if new_kind || paused || caret_moved || len(edit_state.undo) == 0 {
+		step := Undo_Step {
+			edits  = make([dynamic]Undo_Edit, 0, 1, ui.allocator),
+			before = ec_caret(edit),
 		}
-		append(&edit_state.undo, undo_entry)
+		append(&edit_state.undo, step)
+		edit_state.undo_bytes += size_of(Undo_Step)
 
-		if len(edit_state.undo) > UNDO_LIMIT {
-			delete(edit_state.undo[0].text, ui.allocator)
-			ordered_remove(&edit_state.undo, 0)
-		}
-
-		for entry in edit_state.redo {
-			delete(entry.text, ui.allocator)
+		for &redo_step in edit_state.redo {
+			edit_state.undo_bytes -= undo_step_bytes(&redo_step)
+			undo_step_free(&redo_step)
 		}
 
 		clear(&edit_state.redo)
+		undo_trim(edit_state)
 	}
 
 	edit_state.last_kind = kind
 	edit_state.last_time = ui.time
+}
+
+// Replaces lo..<hi with insert as part of the open undo step. Typing and deleting next to the
+// step's last edit grow that edit, so a typed run costs its bytes rather than an edit per key.
+@(private)
+ec_splice :: proc(edit: ^Edit_Ctx, lo, hi: int, insert: string) {
+	edit_state := edit.state
+	removed := ec_text(edit)[lo:hi]
+	step := &edit_state.undo[len(edit_state.undo) - 1]
+
+	last: ^Undo_Edit
+	if len(step.edits) > 0 do last = &step.edits[len(step.edits) - 1]
+	deleting := len(insert) == 0
+	if last != nil do edit_state.undo_bytes -= undo_edit_bytes(last)
+
+	switch {
+	case last != nil && lo == hi && lo == last.at + len(last.inserted):
+		append(&last.inserted, insert)
+	case last != nil &&
+	     deleting &&
+	     lo >= last.at &&
+	     hi == last.at + len(last.inserted) &&
+	     len(last.inserted) > 0:
+		resize(&last.inserted, lo - last.at)
+	case last != nil && deleting && len(last.inserted) == 0 && hi == last.at:
+		inject_at(&last.removed, 0, removed)
+		last.at = lo
+	case last != nil && deleting && len(last.inserted) == 0 && lo == last.at:
+		append(&last.removed, removed)
+	case:
+		if last != nil do edit_state.undo_bytes += undo_edit_bytes(last)
+		undo_edit := Undo_Edit {
+			at       = lo,
+			removed  = make([dynamic]u8, 0, len(removed), edit.ui.allocator),
+			inserted = make([dynamic]u8, 0, len(insert), edit.ui.allocator),
+		}
+		append(&undo_edit.removed, removed)
+		append(&undo_edit.inserted, insert)
+		append(&step.edits, undo_edit)
+		last = &step.edits[len(step.edits) - 1]
+	}
+
+	edit_state.undo_bytes += undo_edit_bytes(last)
+	buf_replace(edit.buffer, lo, hi, insert)
+	edit_state.undo_hash = hash_string(ec_text(edit))
+	undo_trim(edit_state)
+}
+
+// The app changed the text since the history was made, so the history no longer fits it.
+@(private)
+undo_check :: proc(edit: ^Edit_Ctx) {
+	edit_state := edit.state
+	if len(edit_state.undo) == 0 && len(edit_state.redo) == 0 do return
+	if hash_string(ec_text(edit)) == edit_state.undo_hash do return
+
+	for &step in edit_state.undo {
+		undo_step_free(&step)
+	}
+
+	for &step in edit_state.redo {
+		undo_step_free(&step)
+	}
+
+	clear(&edit_state.undo)
+	clear(&edit_state.redo)
+	edit_state.undo_bytes = 0
+}
+
+@(private)
+undo_trim :: proc(edit_state: ^Edit_State) {
+	for len(edit_state.undo) > 1 &&
+	    (len(edit_state.undo) > UNDO_LIMIT || edit_state.undo_bytes > UNDO_BYTES) {
+		edit_state.undo_bytes -= undo_step_bytes(&edit_state.undo[0])
+		undo_step_free(&edit_state.undo[0])
+		ordered_remove(&edit_state.undo, 0)
+	}
+}
+
+@(private)
+undo_edit_bytes :: proc(undo_edit: ^Undo_Edit) -> int {
+	return size_of(Undo_Edit) + len(undo_edit.removed) + len(undo_edit.inserted)
+}
+
+@(private)
+undo_step_bytes :: proc(step: ^Undo_Step) -> int {
+	bytes := size_of(Undo_Step)
+	for &undo_edit in step.edits {
+		bytes += undo_edit_bytes(&undo_edit)
+	}
+	return bytes
+}
+
+@(private)
+undo_step_free :: proc(step: ^Undo_Step) {
+	for undo_edit in step.edits {
+		delete(undo_edit.removed)
+		delete(undo_edit.inserted)
+	}
+	delete(step.edits)
+}
+
+@(private)
+ec_caret :: proc(edit: ^Edit_Ctx) -> Undo_Caret {
+	return {edit.state.anchor, edit.state.head, edit.state.upstream, edit.state.after}
+}
+
+@(private)
+ec_set_caret :: proc(edit: ^Edit_Ctx, caret: Undo_Caret) {
+	edit.state.anchor = caret.anchor
+	edit.state.head = caret.head
+	edit.state.upstream = caret.upstream
+	edit.state.after = caret.after
 }
 
 @(private)
@@ -371,11 +499,11 @@ ec_replace :: proc(edit: ^Edit_Ctx, lo, hi: int, insert: string, kind: Edit_Kind
 	push_undo(edit, kind)
 	if len(ranges) > 1 {
 		#reverse for range in ranges[1:] {
-			buf_replace(edit.buffer, range[0], range[1], "")
+			ec_splice(edit, range[0], range[1], "")
 		}
 	}
 
-	buf_replace(edit.buffer, lo, hi, text)
+	ec_splice(edit, lo, hi, text)
 
 	edit.state.anchor = lo + len(text)
 	edit.state.head = edit.state.anchor
@@ -1112,58 +1240,50 @@ ec_key :: proc(edit: ^Edit_Ctx, event: ^Event) -> bool {
 @(private)
 ec_undo :: proc(edit: ^Edit_Ctx) {
 	edit_state := edit.state
-	if edit.read_only || len(edit_state.undo) == 0 {
-		return
+	if edit.read_only do return
+	undo_check(edit)
+	if len(edit_state.undo) == 0 do return
+
+	step := pop(&edit_state.undo)
+	step.after = ec_caret(edit)
+	#reverse for undo_edit in step.edits {
+		buf_replace(
+			edit.buffer,
+			undo_edit.at,
+			undo_edit.at + len(undo_edit.inserted),
+			string(undo_edit.removed[:]),
+		)
 	}
+	append(&edit_state.redo, step)
 
-	entry := pop(&edit_state.undo)
-	current := Undo_Entry {
-		text     = strings.clone(ec_text(edit), edit.ui.allocator),
-		anchor   = edit_state.anchor,
-		head     = edit_state.head,
-		upstream = edit_state.upstream,
-		after    = edit_state.after,
-	}
-	append(&edit_state.redo, current)
-
-	clear(edit.buffer)
-	append(edit.buffer, entry.text)
-	edit_state.anchor = entry.anchor
-	edit_state.head = entry.head
-	delete(entry.text, edit.ui.allocator)
-
+	ec_set_caret(edit, step.before)
+	edit_state.undo_hash = hash_string(ec_text(edit))
 	edit_state.last_kind = .None
-	edit_state.upstream = entry.upstream
-	edit_state.after = entry.after
 	edit.changed = true
 }
 
 @(private)
 ec_redo :: proc(edit: ^Edit_Ctx) {
 	edit_state := edit.state
-	if edit.read_only || len(edit_state.redo) == 0 {
-		return
+	if edit.read_only do return
+	undo_check(edit)
+	if len(edit_state.redo) == 0 do return
+
+	step := pop(&edit_state.redo)
+	step.before = ec_caret(edit)
+	for undo_edit in step.edits {
+		buf_replace(
+			edit.buffer,
+			undo_edit.at,
+			undo_edit.at + len(undo_edit.removed),
+			string(undo_edit.inserted[:]),
+		)
 	}
+	append(&edit_state.undo, step)
 
-	entry := pop(&edit_state.redo)
-	current := Undo_Entry {
-		text     = strings.clone(ec_text(edit), edit.ui.allocator),
-		anchor   = edit_state.anchor,
-		head     = edit_state.head,
-		upstream = edit_state.upstream,
-		after    = edit_state.after,
-	}
-	append(&edit_state.undo, current)
-
-	clear(edit.buffer)
-	append(edit.buffer, entry.text)
-	edit_state.anchor = entry.anchor
-	edit_state.head = entry.head
-	delete(entry.text, edit.ui.allocator)
-
+	ec_set_caret(edit, step.after)
+	edit_state.undo_hash = hash_string(ec_text(edit))
 	edit_state.last_kind = .None
-	edit_state.upstream = entry.upstream
-	edit_state.after = entry.after
 	edit.changed = true
 }
 
@@ -1203,7 +1323,8 @@ edit_commands :: proc(ui: ^UI) -> Edit_Commands {
 	if ui.edit_target == 0 do return {}
 
 	caps := ui.edit_caps
-	if .Paste in caps && (ui.host.clipboard_get == nil || len(ui.host.clipboard_get(ui.host.user, ui.temp)) == 0) {
+	if .Paste in caps &&
+	   (ui.host.clipboard_get == nil || len(ui.host.clipboard_get(ui.host.user, ui.temp)) == 0) {
 		caps -= {.Paste}
 	}
 
@@ -1268,7 +1389,10 @@ edit_target_update :: proc(ui: ^UI) {
 	if node_idx < 0 do return
 
 	node := &ui.nodes[node_idx]
-	is_popup := .Has_Popup in node.a11y.states || node.a11y.role == .Menu_Item || node.a11y.role == .Menu
+	a11y := node_a11y(ui, node)
+	role := node_role(ui, node)
+	is_popup :=
+		(a11y != nil && .Has_Popup in a11y.states) || role == .Menu_Item || role == .Menu
 	if is_popup || menu_open(ui) {
 		return
 	}
@@ -1355,8 +1479,12 @@ text_menu :: proc(ui: ^UI, can: Text_Menu) -> (action: Edit_Action, open: bool) 
 			action = .Copy
 		}
 
-		can_paste := can.paste && ui.host.clipboard_get != nil && len(ui.host.clipboard_get(ui.host.user, ui.temp)) > 0
-		if editable && menu_item(ui, "Paste", {shortcut = key_hint(ui, "V"), disabled = !can_paste}) {
+		can_paste :=
+			can.paste &&
+			ui.host.clipboard_get != nil &&
+			len(ui.host.clipboard_get(ui.host.user, ui.temp)) > 0
+		if editable &&
+		   menu_item(ui, "Paste", {shortcut = key_hint(ui, "V"), disabled = !can_paste}) {
 			action = .Paste
 		}
 		if editable && menu_item(ui, "Delete", {disabled = !can.delete}) {
@@ -1494,11 +1622,11 @@ ec_drop_text :: proc(edit: ^Edit_Ctx, lo, hi, at: int, copy_text: bool) {
 	edit.state.last_kind = .None
 	push_undo(edit, .Other)
 	if !copy_text {
-		buf_replace(edit.buffer, lo, hi, "")
+		ec_splice(edit, lo, hi, "")
 		if at > hi do at -= hi - lo
 	}
 
-	buf_replace(edit.buffer, at, at, moved)
+	ec_splice(edit, at, at, moved)
 	edit.state.anchor = at
 	edit.state.head = at + len(moved)
 	edit.state.last_head = edit.state.head
@@ -1515,7 +1643,23 @@ dead_key_marked :: proc(marked: string) -> bool {
 	if size != len(marked) do return false
 
 	switch r {
-	case '`', '^', '~', '"', '\'', '´', '¨', '¯', '¸', 'ˆ', 'ˇ', '˘', '˙', '˚', '˛', '˜', '˝':
+	case '`',
+	     '^',
+	     '~',
+	     '"',
+	     '\'',
+	     '´',
+	     '¨',
+	     '¯',
+	     '¸',
+	     'ˆ',
+	     'ˇ',
+	     '˘',
+	     '˙',
+	     '˚',
+	     '˛',
+	     '˜',
+	     '˝':
 		return true
 	}
 
@@ -1608,11 +1752,12 @@ A11Y_LINES_MAX :: 1 << 18
 @(private)
 field_a11y_lines :: proc(ui: ^UI, node: ^Node, value: string) -> []A11y_Line {
 	// Huge values fall back to per-line runs, so a pasted dump does not stall every frame.
-	if node.draw != field_draw || node.draw_data == nil || len(value) > A11Y_LINES_MAX {
+	ex := node_extra(ui, node)
+	if ex == nil || ex.draw != field_draw || ex.draw_data == nil || len(value) > A11Y_LINES_MAX {
 		return nil
 	}
 
-	field_draw := (^Field_Draw)(node.draw_data)
+	field_draw := (^Field_Draw)(ex.draw_data)
 	text_layout := field_draw.text_layout
 	if text_layout == nil || text_layout.text != value || len(text_layout.lines) == 0 {
 		return nil
@@ -1659,8 +1804,9 @@ field_a11y_lines :: proc(ui: ^UI, node: ^Node, value: string) -> []A11y_Line {
 
 @(private)
 field_draw :: proc(ui: ^UI, node: ^Node) {
-	field_draw := (^Field_Draw)(node.draw_data)
+	field_draw := (^Field_Draw)(ui.node_extras[node.extra_idx].draw_data)
 	style := field_draw.style
+	node_text_style := node_style(ui, node)
 	padding := field_draw.padding
 	bleed := field_draw.bleed
 	text_layout := field_draw.text_layout
@@ -1684,7 +1830,8 @@ field_draw :: proc(ui: ^UI, node: ^Node) {
 		node.w + bleed.left + bleed.right,
 		node.h + bleed.top + bleed.bottom,
 	}
-	clip := rect_intersect(node.clip_rect, bounds)
+	saved_clip := ui.paint_clip
+	clip := rect_intersect(saved_clip, bounds)
 	set_clip(ui, clip, true)
 
 	origin_x, origin_y, align_w := field_origin(node, field_draw)
@@ -1724,7 +1871,13 @@ field_draw :: proc(ui: ^UI, node: ^Node) {
 	if field_draw.empty && len(field_draw.placeholder) > 0 {
 		placeholder_w: f32 = 0
 		if field_draw.multiline do placeholder_w = inner.w
-		placeholder_layout := layout_text(ui, field_draw.placeholder, node.style, placeholder_w, ui.temp)
+		placeholder_layout := layout_text(
+			ui,
+			field_draw.placeholder,
+			node_text_style,
+			placeholder_w,
+			ui.temp,
+		)
 		placeholder_align_w := max(inner.w, placeholder_layout.width)
 		if field_draw.multiline do placeholder_align_w = inner.w
 		draw_layout(
@@ -1737,29 +1890,53 @@ field_draw :: proc(ui: ^UI, node: ^Node) {
 			style.placeholder,
 		)
 	} else {
-		draw_layout(ui, text_layout, origin_x, origin_y, align_w, field_draw.align, node.style.color)
+		draw_layout(
+			ui,
+			text_layout,
+			origin_x,
+			origin_y,
+			align_w,
+			field_draw.align,
+			node_text_style.color,
+		)
 	}
 
 	if field_draw.compose_hi > field_draw.compose_lo {
 		for line, line_idx in text_layout.lines {
 			underline_y := origin_y + line.y + text_layout.line_h - 3
 			for span in range_spans(text_layout, line_idx, field_draw.compose_lo, field_draw.compose_hi, ui.temp) {
-				draw_rect(ui, {origin_x + span[0], underline_y, span[1] - span[0], 1.5}, node.style.color)
+				draw_rect(
+					ui,
+					{origin_x + span[0], underline_y, span[1] - span[0], 1.5},
+					node_text_style.color,
+				)
 			}
 		}
 	}
 
 	if field_draw.drop > 0 {
 		drop := caret_pos(text_layout, field_draw.drop - 1)
-		drop_x := max(min(origin_x + drop.x - style.caret_width / 2, clip.x + clip.w - style.caret_width), clip.x)
-		draw_rect(ui, {drop_x, origin_y + drop.y + 2, style.caret_width, text_layout.line_h - 4}, style.caret)
+		drop_x := max(
+			min(origin_x + drop.x - style.caret_width / 2, clip.x + clip.w - style.caret_width),
+			clip.x,
+		)
+		draw_rect(
+			ui,
+			{drop_x, origin_y + drop.y + 2, style.caret_width, text_layout.line_h - 4},
+			style.caret,
+		)
 	}
 
 	if field_draw.caret {
 		caret := caret_pos(text_layout, field_draw.head, field_draw.upstream, field_draw.after)
 		caret_x := origin_x + caret.x - style.caret_width / 2
 		caret_x = max(min(caret_x, clip.x + clip.w - style.caret_width), clip.x)
-		caret_rect := Rect{caret_x, origin_y + caret.y + 2, style.caret_width, text_layout.line_h - 4}
+		caret_rect := Rect {
+			caret_x,
+			origin_y + caret.y + 2,
+			style.caret_width,
+			text_layout.line_h - 4,
+		}
 		draw_rect(ui, caret_rect, style.caret)
 	}
 
@@ -1781,7 +1958,7 @@ field_draw :: proc(ui: ^UI, node: ^Node) {
 		}
 	}
 
-	set_clip(ui, node.clip_rect, node.clip_rect != ui.full_clip)
+	set_clip(ui, saved_clip, saved_clip != ui.full_clip)
 }
 
 @(private)
@@ -1802,7 +1979,12 @@ Field_Open :: struct {
 	placed:    bool,
 }
 
-field :: proc(ui: ^UI, builder: ^strings.Builder, options: Field = {}, loc := #caller_location) -> Result {
+field :: proc(
+	ui: ^UI,
+	builder: ^strings.Builder,
+	options: Field = {},
+	loc := #caller_location,
+) -> Result {
 	if options.prefix == "" && options.suffix == "" {
 		return field_impl(ui, builder, options, false, loc)
 	}
@@ -1821,17 +2003,32 @@ field :: proc(ui: ^UI, builder: ^strings.Builder, options: Field = {}, loc := #c
 	return result
 }
 
-text_area :: proc(ui: ^UI, builder: ^strings.Builder, options: Field = {}, loc := #caller_location) -> Result {
+text_area :: proc(
+	ui: ^UI,
+	builder: ^strings.Builder,
+	options: Field = {},
+	loc := #caller_location,
+) -> Result {
 	return field_impl(ui, builder, options, true, loc)
 }
 
-field_begin :: proc(ui: ^UI, builder: ^strings.Builder, options: Field = {}, loc := #caller_location) -> Result {
+field_begin :: proc(
+	ui: ^UI,
+	builder: ^strings.Builder,
+	options: Field = {},
+	loc := #caller_location,
+) -> Result {
 	return field_begin_as(ui, builder, options, .None, loc)
 }
 
 // A search field: a magnifier at the leading edge, a clear button while it has text, and
 // Escape empties it. Enter keeps the text and sets submitted.
-search_field :: proc(ui: ^UI, builder: ^strings.Builder, options: Field = {}, loc := #caller_location) -> Result {
+search_field :: proc(
+	ui: ^UI,
+	builder: ^strings.Builder,
+	options: Field = {},
+	loc := #caller_location,
+) -> Result {
 	options := options
 	if options.label == "" do options.label = "Search"
 	if options.placeholder == "" do options.placeholder = "Search"
@@ -1849,8 +2046,7 @@ search_field :: proc(ui: ^UI, builder: ^strings.Builder, options: Field = {}, lo
 
 	glass_draw := new(Icon_Draw, ui.temp)
 	glass_draw^ = {.Search, {}}
-	ui.nodes[glass_idx].draw = icon_node_draw
-	ui.nodes[glass_idx].draw_data = glass_draw
+	node_set_draw(ui, glass_idx, icon_node_draw, glass_draw)
 
 	field_text(ui)
 	if strings.builder_len(builder^) > 0 && !options.disabled && !options.read_only {
@@ -1899,14 +2095,14 @@ field_begin_as :: proc(
 
 	node_idx := enter_node(ui, open.id, frame, {.Text_Input})
 	field_node(ui, node_idx, open)
-	ui.nodes[node_idx].draw_data = open
+	node_extra_mut(ui, &ui.nodes[node_idx]).draw_data = open
 	return result
 }
 
 field_text :: proc(ui: ^UI) {
 	frame := field_frame(ui)
 	assert(frame != nil, "dui: field_text outside field_begin")
-	open := (^Field_Open)(frame.draw_data)
+	open := (^Field_Open)(ui.node_extras[frame.extra_idx].draw_data)
 	if open.placed do return
 
 	open.placed = true
@@ -1917,16 +2113,15 @@ field_text :: proc(ui: ^UI) {
 		text   = open.style,
 	}
 	node_idx := add_node(ui, sub_id(open.id, FIELD_TEXT_TAG), .Box, text_box, {.Hidden_A11y})
-	ui.nodes[node_idx].draw = field_draw
-	ui.nodes[node_idx].draw_data = open.draw
+	node_set_draw(ui, node_idx, field_draw, open.draw)
 }
 
 field_end :: proc(ui: ^UI) {
 	frame := field_frame(ui)
 	assert(frame != nil, "dui: field_end outside field_begin")
-	open := (^Field_Open)(frame.draw_data)
+	open := (^Field_Open)(ui.node_extras[frame.extra_idx].draw_data)
 	if !open.placed do field_text(ui)
-	frame.draw_data = nil
+	ui.node_extras[frame.extra_idx].draw_data = nil
 	leave(ui)
 
 	if field_menu(ui, open) {
@@ -1938,7 +2133,8 @@ field_end :: proc(ui: ^UI) {
 field_frame :: proc(ui: ^UI) -> ^Node {
 	for stack_idx := len(ui.stack) - 1; stack_idx >= 0; stack_idx -= 1 {
 		node := &ui.nodes[ui.stack[stack_idx]]
-		if node.draw_data != nil && node.draw == nil && .Text_Input in node.flags {
+		ex := node_extra(ui, node)
+		if ex != nil && ex.draw_data != nil && ex.draw == nil && .Text_Input in node.flags {
 			return node
 		}
 	}
@@ -1957,8 +2153,7 @@ field_impl :: proc(
 	result, open := field_core(ui, builder, options, multiline, false, loc)
 	node_idx := add_node(ui, open.id, .Box, open.box, {.Text_Input})
 	field_node(ui, node_idx, open)
-	ui.nodes[node_idx].draw = field_draw
-	ui.nodes[node_idx].draw_data = open.draw
+	node_set_draw(ui, node_idx, field_draw, open.draw)
 
 	ui.last_id = open.id
 	ui.last_node = node_idx
@@ -1971,23 +2166,28 @@ field_impl :: proc(
 field_node :: proc(ui: ^UI, node_idx: i32, open: ^Field_Open) {
 	node := &ui.nodes[node_idx]
 	options := &open.options
-	node.box.shadow = open.ring
-	if options.invalid do node.a11y.states += {.Invalid}
+	if open.ring.color.a > 0 {
+		ex := node_extra_mut(ui, node)
+		ex.shadow = open.ring
+		node.bits += {.Has_Shadow}
+	}
+	a11y := node_a11y_mut(ui, node)
+	if options.invalid do a11y.states += {.Invalid}
 	if !open.edit.password {
-		node.a11y.value = open.value
-		node.a11y.marked = open.marked
+		a11y.value = open.value
+		a11y.marked = open.marked
 	}
 
-	node.a11y.placeholder = tclone(ui, options.placeholder)
-	node.a11y.sel_start = i32(open.lo)
-	node.a11y.sel_end = i32(open.hi)
-	if open.multiline do node.a11y.states += {.Multiline}
-	if options.read_only do node.a11y.states += {.Read_Only}
-	if options.required do node.a11y.states += {.Required}
-	node.a11y.description = tclone(ui, options.description)
-	node.a11y.search = options.search
+	a11y.placeholder = tclone(ui, options.placeholder)
+	a11y.sel_start = i32(open.lo)
+	a11y.sel_end = i32(open.hi)
+	if open.multiline do a11y.states += {.Multiline}
+	if options.read_only do a11y.states += {.Read_Only}
+	if options.required do a11y.states += {.Required}
+	a11y.description = tclone(ui, options.description)
+	a11y.search = options.search
 	if caption := options.labelled_by; caption != 0 {
-		node.a11y.labelled_by = caption
+		a11y.labelled_by = caption
 		for caption_idx := node_idx - 1; caption_idx >= 0; caption_idx -= 1 {
 			if ui.nodes[caption_idx].id == caption {
 				ui.nodes[caption_idx].flags += {.Hit}
@@ -2106,9 +2306,7 @@ field_core :: proc(
 		result.focused = true
 	}
 
-	parent := current_node(ui)
-	style: Text_Style
-	if parent != nil do style = parent.style
+	style := current_text_style(ui)
 	style = merge_style(style, field_style.text)
 	if options.mono do style.mono = true
 	if options.dir != .Auto do style.dir = options.dir
@@ -2229,7 +2427,9 @@ field_core :: proc(
 		}
 	}
 
-	if has_previous && ui.drag_over && rect_contains(previous.rect, ui.drag_over_pos) {
+	if has_previous &&
+	   ui.drag_over &&
+	   rect_contains(previous.rect, local_point(ui, id, ui.drag_over_pos)) {
 		takes := !edit.read_only && !options.disabled
 		if !takes do ui.drag_over_cursor = .Not_Allowed
 		drop_offer(ui, id, takes)
@@ -2238,14 +2438,16 @@ field_core :: proc(
 	dropping := ui.drag_over && ui.shell.drop.hover == id
 	if has_previous && !options.disabled {
 		for &event in ui.events {
-			if event.kind != .Drop_Text || event.handled || !rect_contains(previous.rect, event.pos) {
+			if event.kind != .Drop_Text ||
+			   event.handled ||
+			   !rect_contains(previous.rect, local_point(ui, id, event.pos)) {
 				continue
 			}
 
 			event.handled = true
 			if edit.read_only do continue
 
-			at, _ := ec_hit(&edit, event.pos - origin)
+			at, _ := ec_hit(&edit, local_point(ui, id, event.pos) - origin)
 			ec_end_compose(&edit, true)
 			ec_replace(&edit, at, at, event.text, .Other)
 			if focused {
@@ -2267,15 +2469,16 @@ field_core :: proc(
 		ui.dirty = true
 	}
 
-	middle_paste := ui.host.platform == .Linux && ui.host.primary_get != nil && ui.pointer.pressed[.Middle]
+	middle_paste :=
+		ui.host.platform == .Linux && ui.host.primary_get != nil && ui.pointer.pressed[.Middle]
 	if has_previous &&
 	   middle_paste &&
 	   !options.disabled &&
 	   !edit.read_only &&
-	   rect_contains(previous.rect, pointer_pos(ui)) {
+	   rect_contains(previous.rect, pointer_local(ui, id)) {
 		primary := ui.host.primary_get(ui.host.user, ui.temp)
 		if len(primary) > 0 {
-			at, _ := ec_hit(&edit, pointer_pos(ui) - origin)
+			at, _ := ec_hit(&edit, pointer_local(ui, id) - origin)
 			ec_end_compose(&edit, true)
 			ec_replace(&edit, at, at, primary, .Other)
 			if !focused {
@@ -2298,12 +2501,12 @@ field_core :: proc(
 			)
 		}
 
-		on_bar := has_bar && pointer_pos(ui).x >= bar_track.x
+		on_bar := has_bar && pointer_local(ui, id).x >= bar_track.x
 
 		if result.right_clicked {
 			ec_end_compose(&edit, true)
 			selection_lo, selection_hi := sel_range(edit_state)
-			offset, upstream := ec_hit(&edit, pointer_pos(ui) - origin)
+			offset, upstream := ec_hit(&edit, pointer_local(ui, id) - origin)
 			outside := offset < selection_lo || offset > selection_hi
 			if selection_lo != selection_hi && outside {
 				edit_state.anchor = offset
@@ -2317,10 +2520,14 @@ field_core :: proc(
 		} else if result.pressed && ui.pointer.pressed[.Left] && on_bar {
 			edit_state.drag_mode = 4
 			edit_state.bar_grab = bar_thumb.h / 2
-			if pointer_pos(ui).y >= bar_thumb.y && pointer_pos(ui).y <= bar_thumb.y + bar_thumb.h {
-				edit_state.bar_grab = pointer_pos(ui).y - bar_thumb.y
+			if pointer_local(ui, id).y >= bar_thumb.y &&
+			   pointer_local(ui, id).y <= bar_thumb.y + bar_thumb.h {
+				edit_state.bar_grab = pointer_local(ui, id).y - bar_thumb.y
 			}
-		} else if result.pressed && ui.pointer.pressed[.Left] && gained_focus && options.select_on_focus {
+		} else if result.pressed &&
+		   ui.pointer.pressed[.Left] &&
+		   gained_focus &&
+		   options.select_on_focus {
 			edit_state.anchor = 0
 			edit_state.head = len(buffer)
 			edit_state.upstream = false
@@ -2331,7 +2538,7 @@ field_core :: proc(
 			edit_state.blink = ui.time
 		} else if result.pressed && ui.pointer.pressed[.Left] {
 			ec_end_compose(&edit, true)
-			offset, upstream := ec_hit(&edit, pointer_pos(ui) - origin)
+			offset, upstream := ec_hit(&edit, pointer_local(ui, id) - origin)
 			clicks := ui.pointer.clicks
 			shift := .Shift in ui.mods
 			edit_state.upstream = false
@@ -2339,7 +2546,10 @@ field_core :: proc(
 
 			edit_state.last_kind = .None
 			can_drag := !options.no_drag && !edit.read_only && !password
-			if clicks == 1 && !shift && can_drag && ec_on_selection(&edit, pointer_pos(ui) - origin) {
+			if clicks == 1 &&
+			   !shift &&
+			   can_drag &&
+			   ec_on_selection(&edit, pointer_local(ui, id) - origin) {
 				edit_state.drag_mode = 5
 				edit_state.drag_a = offset
 			} else if clicks == 2 && shift {
@@ -2392,12 +2602,13 @@ field_core :: proc(
 				inner_h := previous.rect.h - padding.top - padding.bottom
 				max_scroll := ec_layout(&edit).height - inner_h
 				span := max(1, bar_track.h - bar_thumb.h)
-				progress := (pointer_pos(ui).y - bar_track.y - edit_state.bar_grab) / span
+				progress := (pointer_local(ui, id).y - bar_track.y - edit_state.bar_grab) / span
 				edit_state.scroll.y = clamp(progress * max_scroll, 0, max_scroll)
 				ui.dirty = true
 			}
 		} else if ui.active == id && ui.pointer.down[.Left] && edit_state.drag_mode >= 5 {
-			if edit_state.drag_mode == 5 && linalg.length(pointer_pos(ui) - ui.pointer.press_pos) > TEXT_DRAG_SLOP {
+			if edit_state.drag_mode == 5 &&
+			   linalg.length(pointer_local(ui, id) - ui.pointer.press_pos) > TEXT_DRAG_SLOP {
 				edit_state.drag_mode = 6
 				drag_out_start(ui)
 			}
@@ -2416,15 +2627,16 @@ field_core :: proc(
 				}
 			}
 
-			pos := pointer_pos(ui)
-			if edit_state.drag_mode == 6 && (pos.x < 0 || pos.y < 0 || pos.x >= ui.size.x || pos.y >= ui.size.y) {
+			pos := pointer_local(ui, id)
+			if edit_state.drag_mode == 6 &&
+			   (pos.x < 0 || pos.y < 0 || pos.x >= ui.size.x || pos.y >= ui.size.y) {
 				lo, hi := sel_range(edit_state)
 				drag_out_leave(ui, ec_text(&edit)[lo:hi], previous.rect)
 				edit_state.drag_mode = 7
 			}
 
-			if edit_state.drag_mode == 6 && rect_contains(previous.rect, pointer_pos(ui)) {
-				drop, _ := ec_hit(&edit, pointer_pos(ui) - origin)
+			if edit_state.drag_mode == 6 && rect_contains(previous.rect, pointer_local(ui, id)) {
+				drop, _ := ec_hit(&edit, pointer_local(ui, id) - origin)
 				lo, hi := sel_range(edit_state)
 				if drop < lo || drop > hi {
 					edit_state.drop_at = drop
@@ -2433,7 +2645,7 @@ field_core :: proc(
 
 			ui.dirty = true
 		} else if ui.active == id && ui.pointer.down[.Left] && edit_state.drag_mode != 0 {
-			drag_at := pointer_pos(ui)
+			drag_at := pointer_local(ui, id)
 			field_rect := previous.rect
 
 			auto_scroll: Vec2
@@ -2555,7 +2767,9 @@ field_core :: proc(
 				edit_state.blink = ui.time
 				ui.dirty = true
 			case .Text:
-				recommit := string(edit_state.committed[:]) == event.text && ui.time - edit_state.commit_time < 0.25
+				recommit :=
+					string(edit_state.committed[:]) == event.text &&
+					ui.time - edit_state.commit_time < 0.25
 				clear(&edit_state.committed)
 				if recommit && len(edit_state.compose) == 0 {
 					event.handled = true
@@ -2585,11 +2799,15 @@ field_core :: proc(
 					shortcut_mods := event.mods & {.Cmd, .Ctrl}
 					shortcut := false
 					switch {
-					case event.key == .Escape, event.key == .Z && shortcut_mods == {primary_mod(ui)}:
+					case event.key ==
+					     .Escape,
+					     event.key == .Z &&
+					     shortcut_mods == {primary_mod(ui)}:
 						ec_end_compose(&edit, false)
 					case event.key == .Enter && shortcut_mods == {}:
 						ec_end_compose(&edit, true)
-					case primary_mod(ui) in shortcut_mods && dead_key_marked(string(edit_state.compose[:])):
+					case primary_mod(ui) in shortcut_mods &&
+					     dead_key_marked(string(edit_state.compose[:])):
 						// A pending dead key gives way to the shortcut; an input method keeps its composition.
 						ec_end_compose(&edit, true)
 						shortcut = true
@@ -2601,7 +2819,8 @@ field_core :: proc(
 					}
 				}
 
-				if options.key_hook != nil && options.key_hook(options.hook_data, event.key, event.mods) {
+				if options.key_hook != nil &&
+				   options.key_hook(options.hook_data, event.key, event.mods) {
 					event.handled = true
 					continue
 				}
@@ -2739,7 +2958,9 @@ field_core :: proc(
 		} else {
 			dragging_bar := edit_state.drag_mode == 4
 			caret_may_move :=
-				edit.changed || (!dragging_bar && (result.pressed || ui.pointer.down[.Left])) || key_moved(ui)
+				edit.changed ||
+				(!dragging_bar && (result.pressed || ui.pointer.down[.Left])) ||
+				key_moved(ui)
 			if pinned && edit.scroll_req == .None {
 				edit.scroll_req = .End
 			}
@@ -2767,15 +2988,24 @@ field_core :: proc(
 				}
 			}
 
-			edit_state.scroll.y = clamp(edit_state.scroll.y, 0, max(0, text_layout.height - inner_h))
+			edit_state.scroll.y = clamp(
+				edit_state.scroll.y,
+				0,
+				max(0, text_layout.height - inner_h),
+			)
 			edit_state.scroll.x = 0
 			edit_state.view_at_end = edit_state.scroll.y >= text_layout.height - inner_h - 1
 		}
 	}
 
-	wheel_here := ui.wheel_target == 0 && multiline && pointer_over(ui, id) && ui.pointer.wheel.y != 0
+	wheel_here :=
+		ui.wheel_target == 0 && multiline && pointer_over(ui, id) && ui.pointer.wheel.y != 0
 	if wheel_here && has_previous {
-		new_scroll := clamp(edit_state.scroll.y - ui.pointer.wheel.y, 0, max(0, text_layout.height - inner_h))
+		new_scroll := clamp(
+			edit_state.scroll.y - ui.pointer.wheel.y,
+			0,
+			max(0, text_layout.height - inner_h),
+		)
 		if new_scroll != edit_state.scroll.y {
 			edit_state.scroll.y = new_scroll
 			edit_state.view_at_end = new_scroll >= text_layout.height - inner_h - 1
@@ -2913,7 +3143,7 @@ field_core :: proc(
 
 	bar_active := edit_state.drag_mode == 4
 	if !bar_active && has_previous && is_hovered(ui, id) {
-		bar_active = pointer_pos(ui).x >= previous.rect.x + previous.rect.w - 10
+		bar_active = pointer_local(ui, id).x >= previous.rect.x + previous.rect.w - 10
 	}
 
 	open.draw = new(Field_Draw, ui.temp)
@@ -3021,6 +3251,8 @@ Sel_State :: struct {
 	granularity: int,
 	goal_x:      f32,
 	has_goal:    bool,
+	// the range last put on the PRIMARY selection (Linux)
+	primary:     [2]int,
 }
 
 @(private)
@@ -3034,17 +3266,19 @@ sel_copy :: proc(ui: ^UI, text: string, selection: ^Sel_State, spans: []Span = n
 
 @(private)
 selection_layout :: proc(ui: ^UI, node: ^Node, wrap_w: f32) -> ^Text_Layout {
+	nt := node_text(ui, node)
 	max_w: f32 = 0
-	if node.wrap do max_w = wrap_w
+	if .Wrap in node.bits do max_w = wrap_w
 
-	text_layout := layout_text(ui, node.text, node.style, max_w, ui.temp)
+	text_layout := layout_text(ui, nt.text, nt.style, max_w, ui.temp)
 	align_text(text_layout, wrap_w, node.text_align)
 	return text_layout
 }
 
 @(private)
 sel_keys :: proc(ui: ^UI, node: ^Node, selection: ^Sel_State, wrap_w: f32) {
-	text := node.text
+	nt := node_text(ui, node)
+	text := nt.text
 	primary := primary_mod(ui)
 	word := word_mod(ui)
 	is_mac := ui.host.platform == .Mac
@@ -3055,7 +3289,7 @@ sel_keys :: proc(ui: ^UI, node: ^Node, selection: ^Sel_State, wrap_w: f32) {
 	}
 
 	if selection.anchor != selection.head && key_pressed(ui, .C, {primary}) {
-		sel_copy(ui, text, selection, node.spans)
+		sel_copy(ui, text, selection, nt.spans)
 	}
 
 	head := selection.head
@@ -3073,9 +3307,15 @@ sel_keys :: proc(ui: ^UI, node: ^Node, selection: ^Sel_State, wrap_w: f32) {
 		head, _ = visual_line_bounds(selection_layout(ui, node, wrap_w), head)
 	case key_pressed(ui, .End, {.Shift}), is_mac && key_pressed(ui, .Right, {.Shift, .Cmd}):
 		_, head = visual_line_bounds(selection_layout(ui, node, wrap_w), head)
-	case is_mac && key_pressed(ui, .Up, {.Shift, .Cmd}), !is_mac && key_pressed(ui, .Home, {.Shift, primary}):
+	case is_mac &&
+	     key_pressed(ui, .Up, {.Shift, .Cmd}),
+	     !is_mac &&
+	     key_pressed(ui, .Home, {.Shift, primary}):
 		head = 0
-	case is_mac && key_pressed(ui, .Down, {.Shift, .Cmd}), !is_mac && key_pressed(ui, .End, {.Shift, primary}):
+	case is_mac &&
+	     key_pressed(ui, .Down, {.Shift, .Cmd}),
+	     !is_mac &&
+	     key_pressed(ui, .End, {.Shift, primary}):
 		head = len(text)
 	case key_pressed(ui, .Up, {.Shift}), key_peek(ui, .Down, {.Shift}):
 		down := key_pressed(ui, .Down, {.Shift})
@@ -3112,7 +3352,8 @@ sel_keys :: proc(ui: ^UI, node: ^Node, selection: ^Sel_State, wrap_w: f32) {
 selectable_text :: proc(ui: ^UI, node_idx: i32, result: Result, menu: bool) {
 	node := &ui.nodes[node_idx]
 	selection, _ := get_state(ui, sub_id(node.id, SELECTION_STATE_TAG), Sel_State)
-	text := node.text
+	nt := node_text(ui, node)
+	text := nt.text
 	selection.anchor = min(selection.anchor, len(text))
 	selection.head = min(selection.head, len(text))
 	previous, ok := prev_get(ui, node.id)
@@ -3125,23 +3366,29 @@ selectable_text :: proc(ui: ^UI, node_idx: i32, result: Result, menu: bool) {
 
 	wrap_w: f32
 	if ok {
-		wrap_w = previous.rect.w - node.box.padding.left - node.box.padding.right
+		wrap_w = previous.rect.w - node.pad.left - node.pad.right
 	}
 
 	if ok && result.focused {
-		origin := Vec2{previous.rect.x + node.box.padding.left, previous.rect.y + node.box.padding.top}
+		origin := Vec2 {
+			previous.rect.x + node.pad.left,
+			previous.rect.y + node.pad.top,
+		}
 
 		if result.right_clicked {
 			lo := min(selection.anchor, selection.head)
 			hi := max(selection.anchor, selection.head)
-			offset := offset_at(selection_layout(ui, node, wrap_w), pointer_pos(ui) - origin)
+			offset := offset_at(
+				selection_layout(ui, node, wrap_w),
+				pointer_local(ui, node.id) - origin,
+			)
 			if offset < lo || offset > hi {
 				selection.anchor = offset
 				selection.head = offset
 			}
 		} else if result.pressed && ui.pointer.pressed[.Left] {
 			text_layout := selection_layout(ui, node, wrap_w)
-			offset := offset_at(text_layout, pointer_pos(ui) - origin)
+			offset := offset_at(text_layout, pointer_local(ui, node.id) - origin)
 			selection.has_goal = false
 			switch {
 			case ui.pointer.clicks >= 3:
@@ -3186,9 +3433,12 @@ selectable_text :: proc(ui: ^UI, node_idx: i32, result: Result, menu: bool) {
 				selection.drag_a = min(selection.anchor, selection.head)
 				selection.drag_b = max(selection.anchor, selection.head)
 			}
-		} else if ui.active == node.id && ui.pointer.down[.Left] && pointer_moved(ui) && selection.drag_mode != 0 {
+		} else if ui.active == node.id &&
+		   ui.pointer.down[.Left] &&
+		   pointer_moved(ui) &&
+		   selection.drag_mode != 0 {
 			text_layout := selection_layout(ui, node, wrap_w)
-			offset := offset_at(text_layout, pointer_pos(ui) - origin)
+			offset := offset_at(text_layout, pointer_local(ui, node.id) - origin)
 			switch selection.drag_mode {
 			case 1:
 				selection.head = offset
@@ -3228,7 +3478,7 @@ selectable_text :: proc(ui: ^UI, node_idx: i32, result: Result, menu: bool) {
 
 		#partial switch action {
 		case .Copy:
-			sel_copy(ui, text, selection, node.spans)
+			sel_copy(ui, text, selection, nt.spans)
 		case .Select_All:
 			selection.anchor = 0
 			selection.head = len(text)
@@ -3240,8 +3490,19 @@ selectable_text :: proc(ui: ^UI, node_idx: i32, result: Result, menu: bool) {
 		selection.anchor = selection.head
 	}
 
-	node.a11y.sel_start = i32(min(selection.anchor, selection.head))
-	node.a11y.sel_end = i32(max(selection.anchor, selection.head))
+	// On Linux the selection is the PRIMARY selection, for a middle click to paste.
+	if result.focused && ui.host.platform == .Linux && ui.host.primary_set != nil {
+		lo := min(selection.anchor, selection.head)
+		hi := max(selection.anchor, selection.head)
+		if lo != hi && selection.primary != {lo, hi} {
+			ui.host.primary_set(ui.host.user, text[lo:hi])
+		}
+		selection.primary = {lo, hi}
+	}
+
+	node_a11y := node_a11y_mut(ui, node)
+	node_a11y.sel_start = i32(min(selection.anchor, selection.head))
+	node_a11y.sel_end = i32(max(selection.anchor, selection.head))
 }
 
 @(private)
@@ -3251,7 +3512,9 @@ paint_text_selection :: proc(ui: ^UI, node: ^Node, x, y: f32) {
 		return
 	}
 
-	draw_selection(ui, node.layout, x, y, selection.anchor, selection.head, ui.styles.selection)
+	nt := node_text(ui, node)
+	if nt == nil || nt.layout == nil do return
+	draw_selection(ui, nt.layout, x, y, selection.anchor, selection.head, ui.styles.selection)
 }
 
 text_selection :: proc(ui: ^UI, id: Id) -> (int, int) {

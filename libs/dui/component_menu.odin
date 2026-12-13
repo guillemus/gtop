@@ -184,6 +184,7 @@ menu_layer_begin :: proc(
 		role  = .Menu,
 	}
 	surface_box(&menu_box, style.panel)
+	if ui.styles.pointer_on_buttons do menu_box.cursor = .Pointer
 	menu_box.focusable = true
 	menu_box.focus = {
 		border = style.panel.border,
@@ -213,7 +214,12 @@ menu_layer_begin :: proc(
 	menu_state.mnemonics = make([dynamic]Menu_Mnemonic, 0, 4, ui.temp)
 
 	panel := style.panel
-	room := ui.size.y - 2 * LAYER_MARGIN - panel.padding.top - panel.padding.bottom - 2 * panel.border_width
+	room :=
+		ui.size.y -
+		2 * LAYER_MARGIN -
+		panel.padding.top -
+		panel.padding.bottom -
+		2 * panel.border_width
 	scroll_begin(
 		ui,
 		sub_id(layer_id, MENU_SCROLL_TAG),
@@ -560,7 +566,7 @@ menu_item_open :: proc(
 		disabled = options.disabled || options.unavailable,
 		role = item_role,
 		label = label,
-		cursor = .Default,
+		cursor = ui.styles.pointer_on_buttons ? .Pointer : .Default,
 		focus = {border = {1, 1, 1, 0}},
 		fill = fill,
 		key = options.key,
@@ -577,13 +583,14 @@ menu_item_open :: proc(
 
 	item_idx := enter_node(ui, id, item_box, item_flags)
 	if sub {
-		ui.nodes[item_idx].a11y.states += {.Has_Popup}
-		if open do ui.nodes[item_idx].a11y.states += {.Expanded}
+		a11y := node_a11y_mut(ui, &ui.nodes[item_idx])
+		a11y.states += {.Has_Popup}
+		if open do a11y.states += {.Expanded}
 	}
 
 	checked, has_check := options.checked.?
 	if has_check && checked {
-		ui.nodes[item_idx].a11y.states += {.Checked}
+		node_a11y_mut(ui, &ui.nodes[item_idx]).states += {.Checked}
 	}
 
 	if has_check && !style.check_trailing {
@@ -600,7 +607,16 @@ menu_item_open :: proc(
 		if options.danger || (item_box.disabled && style.disabled.a > 0) {
 			icon_color = {}
 		}
-		icon_source(ui, id, 1, options.icon, options.icon_svg, options.icon_image, style.icon_size, icon_color)
+		icon_source(
+			ui,
+			id,
+			1,
+			options.icon,
+			options.icon_svg,
+			options.icon_image,
+			style.icon_size,
+			icon_color,
+		)
 	}
 
 	return item_idx
@@ -615,10 +631,10 @@ Menu_Tick_Draw :: struct {
 
 @(private)
 menu_tick_draw :: proc(ui: ^UI, node: ^Node) {
-	tick := (^Menu_Tick_Draw)(node.draw_data)
+	tick := (^Menu_Tick_Draw)(ui.node_extras[node.extra_idx].draw_data)
 	color := tick.color
 	if color.a == 0 {
-		color = node.style.color
+		color = node_style(ui, node).color
 	}
 
 	draw_svg(ui, rect_inset(node_rect(node), tick.inset), tick.svg, color)
@@ -641,8 +657,7 @@ menu_tick :: proc(ui: ^UI, parent: Id, tag: u64, style: ^Menu_Style, color: Colo
 	tick := new(Menu_Tick_Draw, ui.temp)
 	tick^ = {style.tick_svg, style.tick_inset, color}
 
-	ui.nodes[tick_idx].draw = menu_tick_draw
-	ui.nodes[tick_idx].draw_data = tick
+	node_set_draw(ui, tick_idx, menu_tick_draw, tick)
 }
 
 @(private)
@@ -652,7 +667,7 @@ menu_item_label :: proc(ui: ^UI, item: ^Menu_Item_Open) {
 	item.placed = true
 	label_idx := add_node(ui, sub_id(item.id, 2), .Text, {width = grow()})
 	set_text(ui, label_idx, item.label)
-	ui.nodes[label_idx].wrap = false
+	ui.nodes[label_idx].bits -= {.Wrap}
 }
 
 @(private)
@@ -667,8 +682,8 @@ menu_item_close :: proc(ui: ^UI, item: ^Menu_Item_Open) {
 		}
 		shortcut_idx := add_node(ui, sub_id(item.id, 3), .Text, shortcut_box)
 		set_text(ui, shortcut_idx, shortcut_glyphs(ui, options.shortcut))
-		ui.nodes[shortcut_idx].wrap = false
-		ui.nodes[item.node].a11y.shortcut = ui.nodes[shortcut_idx].text
+		ui.nodes[shortcut_idx].bits -= {.Wrap}
+		node_a11y_mut(ui, &ui.nodes[item.node]).shortcut = node_text(ui, &ui.nodes[shortcut_idx]).text
 	}
 
 	checked, has_check := options.checked.?
@@ -727,7 +742,15 @@ menu_item_native :: proc(ui: ^UI, id: Id, label: string, options: Menu_Item) -> 
 }
 
 @(private)
-menu_item_pick :: proc(ui: ^UI, id: Id, options: Menu_Item, mnemonic := Key.None) -> (Result, bool) {
+menu_item_pick :: proc(
+	ui: ^UI,
+	id: Id,
+	options: Menu_Item,
+	mnemonic := Key.None,
+) -> (
+	Result,
+	bool,
+) {
 	menu_state := top_menu(ui)
 	assert(menu_state != nil, "dui: menu_item outside a menu")
 	if mnemonic != .None && !options.disabled && !options.unavailable {
@@ -744,7 +767,9 @@ menu_item_pick :: proc(ui: ^UI, id: Id, options: Menu_Item, mnemonic := Key.None
 
 	root := ui.menus[0]
 	if root.press && ui.pointer.released[.Left] && pointer_over(ui, id) && ui.active != id {
-		quick := ui.time - root.opened_at < MENU_RELEASE_GRACE && vlen(pointer_pos(ui) - root.press_pos) < 4
+		quick :=
+			ui.time - root.opened_at < MENU_RELEASE_GRACE &&
+			vlen(pointer_pos(ui) - root.press_pos) < 4
 		result.clicked = !quick
 	}
 
@@ -766,7 +791,12 @@ menu_item_pick :: proc(ui: ^UI, id: Id, options: Menu_Item, mnemonic := Key.None
 	return result, false
 }
 
-menu_item :: proc(ui: ^UI, label: string, options: Menu_Item = {}, loc := #caller_location) -> bool {
+menu_item :: proc(
+	ui: ^UI,
+	label: string,
+	options: Menu_Item = {},
+	loc := #caller_location,
+) -> bool {
 	id := make_id(ui, loc, options.key)
 	shown, mnemonic := menu_mnemonic(ui, label)
 	if ui.native.menu != 0 {
@@ -787,7 +817,12 @@ menu_item_tip :: proc(ui: ^UI, id: Id, options: Menu_Item) {
 	}
 }
 
-menu_item_begin :: proc(ui: ^UI, label: string, options: Menu_Item = {}, loc := #caller_location) -> bool {
+menu_item_begin :: proc(
+	ui: ^UI,
+	label: string,
+	options: Menu_Item = {},
+	loc := #caller_location,
+) -> bool {
 	id := make_id(ui, loc, options.key)
 	shown, mnemonic := menu_mnemonic(ui, label)
 	item := new(Menu_Item_Open, ui.temp)
@@ -802,7 +837,12 @@ menu_item_begin :: proc(ui: ^UI, label: string, options: Menu_Item = {}, loc := 
 	if ui.native.menu != 0 {
 		item.native = true
 		item.placed = true
-		enter_node(ui, id, {position = .Absolute, width = fixed(0), height = fixed(0), clip = true}, {.Hidden_A11y})
+		enter_node(
+			ui,
+			id,
+			{position = .Absolute, width = fixed(0), height = fixed(0), clip = true},
+			{.Hidden_A11y},
+		)
 		ui.inert += 1
 		return menu_item_native(ui, id, shown, options)
 	}
@@ -834,7 +874,13 @@ menu_item_end :: proc(ui: ^UI) {
 	menu_item_tip(ui, item.id, item.options)
 }
 
-menu_check :: proc(ui: ^UI, label: string, value: ^bool, options: Menu_Item = {}, loc := #caller_location) -> bool {
+menu_check :: proc(
+	ui: ^UI,
+	label: string,
+	value: ^bool,
+	options: Menu_Item = {},
+	loc := #caller_location,
+) -> bool {
 	check_options := options
 	check_options.checked = value^
 	if menu_item(ui, label, check_options, loc) {
@@ -883,7 +929,7 @@ menu_flush_separator :: proc(ui: ^UI, menu_state: ^Menu_State) {
 	add_node(ui, id, .Box, separator_box)
 
 	separator := &ui.nodes[len(ui.nodes) - 1]
-	separator.box.padding = {}
+	separator.pad = {}
 
 	enter_node(ui, sub_id(id, 1), {height = fixed(style.separator_after)})
 	leave(ui)
@@ -911,7 +957,13 @@ menu_label :: proc(ui: ^UI, label: string, loc := #caller_location) {
 }
 
 @(private)
-submenu_end :: proc(ui: ^UI, label: string, options: Menu_Item, loc: runtime.Source_Code_Location, ok: bool) {
+submenu_end :: proc(
+	ui: ^UI,
+	label: string,
+	options: Menu_Item,
+	loc: runtime.Source_Code_Location,
+	ok: bool,
+) {
 	if !ok do return
 
 	if ui.native.menu != 0 {
@@ -1010,12 +1062,23 @@ submenu :: proc(ui: ^UI, label: string, options: Menu_Item = {}, loc := #caller_
 		offset = parent_menu.style.submenu_offset,
 		cross  = -(panel.padding.top + panel.border_width),
 	}
-	menu_layer_begin(ui, sub_menu, layer_id, anchor, false, 0, parent_menu.style, parent_menu.placement)
+	menu_layer_begin(
+		ui,
+		sub_menu,
+		layer_id,
+		anchor,
+		false,
+		0,
+		parent_menu.style,
+		parent_menu.placement,
+	)
 	if enter do ui.layers[len(ui.layers) - 1].autofocus = true
 
 	menu_node := &ui.nodes[sub_menu.node]
-	menu_node.box.label = tclone(ui, shown)
-	menu_node.a11y.label = menu_node.box.label
+	cloned := tclone(ui, shown)
+	node_extra_mut(ui, menu_node).label = cloned
+	menu_node.bits += {.Has_Label}
+	node_a11y_mut(ui, menu_node).label = cloned
 
 	return true
 }
@@ -1121,7 +1184,13 @@ menu_tab_frame_end :: proc(ui: ^UI) {
 }
 
 @(private)
-menu_end :: proc(ui: ^UI, trigger: Result, options: Menu, loc: runtime.Source_Code_Location, ok: bool) {
+menu_end :: proc(
+	ui: ^UI,
+	trigger: Result,
+	options: Menu,
+	loc: runtime.Source_Code_Location,
+	ok: bool,
+) {
 	if !ok do return
 
 	root_menu_end(ui, top_menu(ui))
@@ -1195,16 +1264,26 @@ menu :: proc(ui: ^UI, trigger: Result, options: Menu = {}, loc := #caller_locati
 	if anchor.to != 0 {
 		trigger_idx := find_node_back(ui, anchor.to)
 		if trigger_idx >= 0 {
-			ui.nodes[trigger_idx].a11y.states += {.Has_Popup}
+			a11y := node_a11y_mut(ui, &ui.nodes[trigger_idx])
+			a11y.states += {.Has_Popup}
 			if menu_state.open {
-				ui.nodes[trigger_idx].a11y.states += {.Expanded}
+				a11y.states += {.Expanded}
 			}
 		}
 	}
 
 	if !menu_state.open do return false
 
-	menu_layer_begin(ui, menu_state, layer_id, anchor, true, options.width, options.style, options.placement)
+	menu_layer_begin(
+		ui,
+		menu_state,
+		layer_id,
+		anchor,
+		true,
+		options.width,
+		options.style,
+		options.placement,
+	)
 	return true
 }
 
@@ -1273,7 +1352,12 @@ menu_open :: proc(ui: ^UI, id: Id = 0) -> bool {
 	return false
 }
 
-menu_button :: proc(ui: ^UI, label: string, options: Button = {}, loc := #caller_location) -> Result {
+menu_button :: proc(
+	ui: ^UI,
+	label: string,
+	options: Button = {},
+	loc := #caller_location,
+) -> Result {
 	button_options := options
 	if button_options.icon_right == .None && button_options.size != .Icon {
 		button_options.icon_right = .Chevron_Down
@@ -1311,7 +1395,7 @@ context_menu :: proc(ui: ^UI, options: Menu = {}, loc := #caller_location) -> bo
 	if last_node_valid && ui.nodes[ui.last_node].id == target {
 		ui.nodes[ui.last_node].flags += {.Context_Target, .Hit}
 		if !options.disabled {
-			ui.nodes[ui.last_node].a11y.states += {.Has_Menu}
+			node_a11y_mut(ui, &ui.nodes[ui.last_node]).states += {.Has_Menu}
 		}
 	}
 
@@ -1361,7 +1445,16 @@ context_menu :: proc(ui: ^UI, options: Menu = {}, loc := #caller_location) -> bo
 		align  = .Start,
 		offset = menu_style(ui, options).context_offset,
 	}
-	menu_layer_begin(ui, menu_state, layer_id, anchor, true, options.width, options.style, options.placement)
+	menu_layer_begin(
+		ui,
+		menu_state,
+		layer_id,
+		anchor,
+		true,
+		options.width,
+		options.style,
+		options.placement,
+	)
 	return true
 }
 
@@ -1398,7 +1491,10 @@ menubar_end_proc :: proc(
 	loc: runtime.Source_Code_Location,
 ) {
 	bar := ui.menubar
-	if bar.open == 0 && ui.focus != 0 && is_inside(ui, ui.focus, bar.group) && key_pressed(ui, .Escape) {
+	if bar.open == 0 &&
+	   ui.focus != 0 &&
+	   is_inside(ui, ui.focus, bar.group) &&
+	   key_pressed(ui, .Escape) {
 		set_focus(ui, bar.outside, true)
 		bar.shown = false
 	}
@@ -1499,7 +1595,9 @@ menubar :: proc(
 			set_focus(ui, bar.outside, true)
 		}
 		ui.dirty = true
-	} else if ui.host.platform == .Windows && !inside_layer(ui) && (key_pressed(ui, .F10) || key_pressed(ui, .Alt)) {
+	} else if ui.host.platform == .Windows &&
+	   !inside_layer(ui) &&
+	   (key_pressed(ui, .F10) || key_pressed(ui, .Alt)) {
 		if is_inside(ui, ui.focus, id) {
 			set_focus(ui, bar.outside, true)
 		} else {
@@ -1523,7 +1621,13 @@ menubar :: proc(
 }
 
 @(private)
-menubar_menu_end :: proc(ui: ^UI, label: string, options: Menu, loc: runtime.Source_Code_Location, ok: bool) {
+menubar_menu_end :: proc(
+	ui: ^UI,
+	label: string,
+	options: Menu,
+	loc: runtime.Source_Code_Location,
+	ok: bool,
+) {
 	if !ok do return
 
 	if ui.native.keys {
@@ -1575,7 +1679,10 @@ menubar_menu :: proc(ui: ^UI, label: string, options: Menu = {}, loc := #caller_
 	if !options.disabled do append(&bar.current, id)
 
 	shown, mnemonic := menu_mnemonic(ui, label)
-	if ui.host.platform != .Mac && mnemonic != .None && !options.disabled && key_pressed(ui, mnemonic, {.Alt}) {
+	if ui.host.platform != .Mac &&
+	   mnemonic != .None &&
+	   !options.disabled &&
+	   key_pressed(ui, mnemonic, {.Alt}) {
 		bar.open = id
 		bar.by_key = true
 		bar.shown = true
@@ -1598,7 +1705,11 @@ menubar_menu :: proc(ui: ^UI, label: string, options: Menu = {}, loc := #caller_
 		ui.dirty = true
 	}
 
-	if result.hovered && pointer_moved(ui) && bar.open != 0 && bar.open != id && !options.disabled {
+	if result.hovered &&
+	   pointer_moved(ui) &&
+	   bar.open != 0 &&
+	   bar.open != id &&
+	   !options.disabled {
 		bar.open = id
 		bar.by_key = false
 		set_focus(ui, id, false)
@@ -1644,12 +1755,11 @@ menubar_menu :: proc(ui: ^UI, label: string, options: Menu = {}, loc := #caller_
 		{.Roving_Item},
 	)
 
-	ui.nodes[trigger_idx].a11y.states += {.Has_Popup}
-	if open do ui.nodes[trigger_idx].a11y.states += {.Expanded}
+	trigger_a11y := node_a11y_mut(ui, &ui.nodes[trigger_idx])
+	trigger_a11y.states += {.Has_Popup}
+	if open do trigger_a11y.states += {.Expanded}
 
-	label_idx := add_node(ui, sub_id(id, 1), .Text, {})
-	set_text(ui, label_idx, shown)
-	ui.nodes[label_idx].wrap = false
+	add_label_text(ui, sub_id(id, 1), shown)
 	leave(ui)
 
 	if !open {
@@ -1674,7 +1784,16 @@ menubar_menu :: proc(ui: ^UI, label: string, options: Menu = {}, loc := #caller_
 		align  = .Start,
 		offset = menu_style(ui, options).offset,
 	}
-	menu_layer_begin(ui, menu_state, layer_id, anchor, true, options.width, options.style, options.placement)
+	menu_layer_begin(
+		ui,
+		menu_state,
+		layer_id,
+		anchor,
+		true,
+		options.width,
+		options.style,
+		options.placement,
+	)
 	return true
 }
 
@@ -1700,31 +1819,11 @@ SHORTCUT_KEY_GLYPHS := [?][2]string {
 }
 
 // A shortcut as macOS menus show it: modifiers in Control, Option, Shift, Command order, then
-// the key, with glyphs for named keys. Other platforms keep the app's text.
+// the key, with glyphs for named keys. Elsewhere see shortcut_words.
 shortcut_glyphs :: proc(ui: ^UI, shortcut: string) -> string {
-	if ui.host.platform != .Mac do return shortcut
+	if ui.host.platform != .Mac do return shortcut_words(ui, shortcut)
 
-	mods: Mods
-	rest := shortcut
-	loop: for len(rest) > 0 {
-		switch {
-		case strings.has_prefix(rest, "⌘"):
-			mods += {.Cmd}
-			rest = rest[len("⌘"):]
-		case strings.has_prefix(rest, "⇧"):
-			mods += {.Shift}
-			rest = rest[len("⇧"):]
-		case strings.has_prefix(rest, "⌥"):
-			mods += {.Alt}
-			rest = rest[len("⌥"):]
-		case strings.has_prefix(rest, "⌃"):
-			mods += {.Ctrl}
-			rest = rest[len("⌃"):]
-		case:
-			break loop
-		}
-	}
-
+	mods, rest := glyph_mods(shortcut)
 	if rest == "" do return shortcut
 
 	key := rest
@@ -1743,6 +1842,89 @@ shortcut_glyphs :: proc(ui: ^UI, shortcut: string) -> string {
 	return strings.to_string(builder)
 }
 
+// A shortcut written with macOS glyphs as Windows and Linux menus show it: Ctrl, Alt, Shift, then
+// the key's name, with ⌘ read as Ctrl as parse_shortcut matches it. Other text stays as written.
+@(private)
+shortcut_words :: proc(ui: ^UI, shortcut: string) -> string {
+	mods, rest := glyph_mods(shortcut)
+	if rest == "" do return shortcut
+
+	key := rest
+	lower := strings.to_lower(rest, ui.temp)
+	for pair in SHORTCUT_KEY_WORDS {
+		if lower == pair[0] do key = pair[1]
+	}
+	if mods == {} && key == rest do return shortcut
+	if len(key) == 1 do key = strings.to_upper(key, ui.temp)
+
+	builder := strings.builder_make(ui.temp)
+	if mods & {.Ctrl, .Cmd} != {} do strings.write_string(&builder, "Ctrl+")
+	if .Alt in mods do strings.write_string(&builder, "Alt+")
+	if .Shift in mods do strings.write_string(&builder, "Shift+")
+	strings.write_string(&builder, key)
+	return strings.to_string(builder)
+}
+
+// Key glyphs and the names parse_shortcut reads (Delete is Backspace there, as on a Mac), by the
+// words Windows and Linux menus show.
+@(private)
+SHORTCUT_KEY_WORDS := [?][2]string {
+	{"⏎", "Enter"},
+	{"return", "Enter"},
+	{"enter", "Enter"},
+	{"⌫", "Backspace"},
+	{"delete", "Backspace"},
+	{"backspace", "Backspace"},
+	{"⌦", "Delete"},
+	{"forwarddelete", "Delete"},
+	{"←", "Left"},
+	{"left", "Left"},
+	{"→", "Right"},
+	{"right", "Right"},
+	{"↑", "Up"},
+	{"up", "Up"},
+	{"↓", "Down"},
+	{"down", "Down"},
+	{"⎋", "Esc"},
+	{"esc", "Esc"},
+	{"escape", "Esc"},
+	{"⇥", "Tab"},
+	{"tab", "Tab"},
+	{"↖", "Home"},
+	{"home", "Home"},
+	{"↘", "End"},
+	{"end", "End"},
+	{"⇞", "Page Up"},
+	{"pageup", "Page Up"},
+	{"⇟", "Page Down"},
+	{"pagedown", "Page Down"},
+	{"space", "Space"},
+}
+
+@(private)
+glyph_mods :: proc(shortcut: string) -> (mods: Mods, rest: string) {
+	rest = shortcut
+	for len(rest) > 0 {
+		switch {
+		case strings.has_prefix(rest, "⌘"):
+			mods += {.Cmd}
+			rest = rest[len("⌘"):]
+		case strings.has_prefix(rest, "⇧"):
+			mods += {.Shift}
+			rest = rest[len("⇧"):]
+		case strings.has_prefix(rest, "⌥"):
+			mods += {.Alt}
+			rest = rest[len("⌥"):]
+		case strings.has_prefix(rest, "⌃"):
+			mods += {.Ctrl}
+			rest = rest[len("⌃"):]
+		case:
+			return
+		}
+	}
+	return
+}
+
 // A key press with a modifier or a function key that no widget took yet.
 @(private)
 menu_shortcut_pending :: proc(ui: ^UI) -> bool {
@@ -1759,11 +1941,11 @@ menu_shortcut_pending :: proc(ui: ^UI) -> bool {
 	return false
 }
 
-// Consumes a pending key press matching shortcut ("⌘N", "⇧⌘Z", "Ctrl+S", "F5"). While a text
-// field has focus its editing keys stay with it, as the Edit menu sends them to it.
+// Consumes a pending key press matching shortcut ("⌘N", "⇧⌘Z", "Ctrl+S", "F5"); ⌘ is Ctrl on
+// Windows and Linux. While a text field has focus its editing keys stay with it, as the Edit menu sends them to it.
 @(private)
 menu_shortcut_pressed :: proc(ui: ^UI, shortcut: string) -> bool {
-	mods, key, ok := parse_shortcut(shortcut)
+	mods, key, ok := parse_shortcut(shortcut, primary_mod(ui))
 	if !ok do return false
 
 	if mods - {.Shift} == {} && key not_in (bit_set[Key]{.F2, .F6, .F10}) {
@@ -1781,13 +1963,13 @@ menu_shortcut_pressed :: proc(ui: ^UI, shortcut: string) -> bool {
 }
 
 @(private)
-parse_shortcut :: proc(shortcut: string) -> (mods: Mods, key: Key, ok: bool) {
+parse_shortcut :: proc(shortcut: string, primary := Mod.Cmd) -> (mods: Mods, key: Key, ok: bool) {
 	rest := shortcut
 	loop: for len(rest) > 0 {
 		lower := strings.to_lower(rest, context.temp_allocator)
 		switch {
 		case strings.has_prefix(rest, "⌘"):
-			mods += {.Cmd}
+			mods += {primary}
 			rest = rest[len("⌘"):]
 		case strings.has_prefix(rest, "⇧"):
 			mods += {.Shift}

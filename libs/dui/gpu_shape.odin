@@ -42,8 +42,8 @@ Shaper :: struct {
 shaper_init :: proc(shaper: ^Shaper) {
 	shaper.buffer = harfbuzz.hb_buffer_create()
 	shaper.scripts = sheenbidi.SBScriptLocatorCreate()
-	shaper.cache = make(map[u64]Shaped_Text, 1024)
-	shaper.pool = make([dynamic]Shaped_Glyph, 0, 1 << 14)
+	shaper.cache = make(map[u64]Shaped_Text, 64)
+	shaper.pool = make([dynamic]Shaped_Glyph, 0, 256)
 	append(&shaper.feature_sets, nil)
 }
 
@@ -120,31 +120,25 @@ feature_intern :: proc(shaper: ^Shaper, text: string) -> u16 {
 }
 
 @(private = "file")
-FNV64_OFFSET_BASIS :: 0xcbf29ce484222325
-@(private = "file")
-FNV64_PRIME :: 0x100000001b3
-
-@(private = "file")
-fnv_mix :: #force_inline proc(hash: u64, value: u64) -> u64 {
-	return (hash ~ value) * FNV64_PRIME
-}
-
-@(private = "file")
 shape_key :: proc(text: string, runs: []Shape_Run, options: Shape_Options) -> u64 {
-	hash: u64 = FNV64_OFFSET_BASIS
-	for text_byte in transmute([]u8)text {
-		hash = fnv_mix(hash, u64(text_byte))
-	}
+	hash := hash_string(text)
 	for run in runs {
-		hash = fnv_mix(hash, u64(run.from) << 32 | u64(run.font))
-		hash = fnv_mix(hash, u64(run.features))
+		hash = mix(hash, u64(run.from) << 32 | u64(run.font))
+		if run.features != 0 {
+			hash = mix(hash, u64(run.features))
+		}
 	}
 	flags := u64(options.direction) << 2 | u64(options.no_ligatures) << 1 | u64(options.no_bidi)
-	return fnv_mix(hash, flags)
+	return mix(hash, flags)
 }
 
 // Shapes one paragraph. `runs` cover `text` from byte 0 to its end without gaps.
-shape_paragraph :: proc(renderer: ^Renderer, text: string, runs: []Shape_Run, options: Shape_Options) -> Shaped_Text {
+shape_paragraph :: proc(
+	renderer: ^Renderer,
+	text: string,
+	runs: []Shape_Run,
+	options: Shape_Options,
+) -> Shaped_Text {
 	shaper := &renderer.shaper
 	key := shape_key(text, runs, options)
 	if cached, ok := shaper.cache[key]; ok do return cached
@@ -175,7 +169,8 @@ shape_paragraph :: proc(renderer: ^Renderer, text: string, runs: []Shape_Run, op
 		if offset == 0 do continue
 
 		break_after := shaper.breaks[offset - 1]
-		if break_after == unibreak.LINEBREAK_ALLOWBREAK || break_after == unibreak.LINEBREAK_MUSTBREAK {
+		if break_after == unibreak.LINEBREAK_ALLOWBREAK ||
+		   break_after == unibreak.LINEBREAK_MUSTBREAK {
 			shaper.char_flags[offset] |= BF_SOFT
 		}
 	}
@@ -200,7 +195,9 @@ shape_paragraph :: proc(renderer: ^Renderer, text: string, runs: []Shape_Run, op
 	slice.zero(shaper.script[:text_len])
 	for sheenbidi.SBScriptLocatorMoveNext(shaper.scripts) {
 		agent := sheenbidi.SBScriptLocatorGetAgent(shaper.scripts)
-		run_script := harfbuzz.hb_script_from_iso15924_tag(sheenbidi.SBScriptGetUnicodeTag(agent.script))
+		run_script := harfbuzz.hb_script_from_iso15924_tag(
+			sheenbidi.SBScriptGetUnicodeTag(agent.script),
+		)
 		slice.fill(shaper.script[agent.offset:][:agent.length], run_script)
 	}
 
@@ -219,7 +216,10 @@ shape_paragraph :: proc(renderer: ^Renderer, text: string, runs: []Shape_Run, op
 		if int(run.features) >= len(shaper.feature_sets) do continue
 
 		for feature in shaper.feature_sets[run.features] {
-			append(&shaper.features, harfbuzz.Hb_Feature{feature.tag, feature.value, u32(run.from), u32(run.to)})
+			append(
+				&shaper.features,
+				harfbuzz.Hb_Feature{feature.tag, feature.value, u32(run.from), u32(run.to)},
+			)
 		}
 	}
 
@@ -269,7 +269,12 @@ bidi_levels :: proc(
 	}
 
 	for offset := 0; offset < text_len; {
-		paragraph := sheenbidi.SBAlgorithmCreateParagraph(algorithm, uint(offset), uint(text_len - offset), base_level)
+		paragraph := sheenbidi.SBAlgorithmCreateParagraph(
+			algorithm,
+			uint(offset),
+			uint(text_len - offset),
+			base_level,
+		)
 		if paragraph == nil {
 			fallback_level := base_level
 			if base_level == sheenbidi.SB_LEVEL_DEFAULT_LTR do fallback_level = 0
@@ -437,7 +442,13 @@ shape_run :: proc(renderer: ^Renderer, text: string, from, to: int) {
 	if face != nil {
 		buffer := shaper.buffer
 		harfbuzz.hb_buffer_clear_contents(buffer)
-		harfbuzz.hb_buffer_add_utf8(buffer, raw_data(text), c.int(len(text)), c.uint(from), c.int(to - from))
+		harfbuzz.hb_buffer_add_utf8(
+			buffer,
+			raw_data(text),
+			c.int(len(text)),
+			c.uint(from),
+			c.int(to - from),
+		)
 		direction: c.int = harfbuzz.HB_DIRECTION_RTL if rtl else harfbuzz.HB_DIRECTION_LTR
 		harfbuzz.hb_buffer_set_direction(buffer, direction)
 		if shaper.script[from] != 0 do harfbuzz.hb_buffer_set_script(buffer, shaper.script[from])
@@ -446,7 +457,12 @@ shape_run :: proc(renderer: ^Renderer, text: string, from, to: int) {
 		if from == 0 do flags |= harfbuzz.HB_BUFFER_FLAG_BOT
 		if to == len(text) do flags |= harfbuzz.HB_BUFFER_FLAG_EOT
 		harfbuzz.hb_buffer_set_flags(buffer, flags)
-		harfbuzz.hb_shape(face.harfbuzz_font, buffer, raw_data(shaper.features), c.uint(len(shaper.features)))
+		harfbuzz.hb_shape(
+			face.harfbuzz_font,
+			buffer,
+			raw_data(shaper.features),
+			c.uint(len(shaper.features)),
+		)
 
 		glyph_count: c.uint
 		glyph_infos := harfbuzz.hb_buffer_get_glyph_infos(buffer, &glyph_count)
@@ -559,16 +575,59 @@ visual_order :: proc(levels: []u8, order: []int) {
 gpu_shape :: proc(user: rawptr, font: Font, size: f32, text: string, rtl: bool, out: ^Shaped) {
 	renderer := (^Renderer)(user)
 	fonts := &renderer.fonts
-	if primary_face(fonts, font) == NO_FACE {
+	face_idx := primary_face(fonts, font)
+	if face_idx == NO_FACE {
 		fallback_shape(size, text, out, rtl)
 		return
 	}
 
+	face := &fonts.faces[face_idx]
+	out.ascent = face.ascent * size
+	out.descent = face.descent * size
+
+	if len(text) == 0 {
+		out.width = 0
+		return
+	}
+
+	// Fast ASCII path: exact HarfBuzz-verified advances and kerning with zero HarfBuzz/libunibreak/SheenBidi calls.
+	if !rtl {
+		tbl := face_ascii(face, renderer.shaper.buffer)
+		if face_ascii_can_fast(tbl, text) {
+			bytes := transmute([]u8)text
+			n := len(bytes)
+			non_zero_resize(&out.clusters, n)
+			pen_em: f32 = 0
+			x: f32 = 0
+			if !tbl.has_kern {
+				for i in 0 ..< n {
+					pen_em += tbl.advance[bytes[i] - ASCII_MIN]
+					next_x := pen_em * size
+					out.clusters[i] = {offset = i32(i), x = x, w = max(next_x - x, 0)}
+					x = next_x
+				}
+			} else {
+				cur := bytes[0] - ASCII_MIN
+				for i in 0 ..< n {
+					adv_em := tbl.advance[cur]
+					if i + 1 < n {
+						next_c := bytes[i + 1] - ASCII_MIN
+						adv_em += tbl.kern[cur][next_c]
+						cur = next_c
+					}
+					pen_em += adv_em
+					next_x := pen_em * size
+					out.clusters[i] = {offset = i32(i), x = x, w = max(next_x - x, 0)}
+					x = next_x
+				}
+			}
+			out.width = x
+			return
+		}
+	}
+
 	shaped := shape_line(renderer, font, text, rtl)
 	glyphs := pool_glyphs(&renderer.shaper, shaped)
-	ascent, descent, _ := font_metrics(fonts, font)
-	out.ascent = ascent * size
-	out.descent = descent * size
 
 	width: f32
 	for glyph in glyphs {

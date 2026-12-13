@@ -23,8 +23,7 @@ is_hovered :: proc(ui: ^UI, id: Id) -> bool {
 hover_shown :: proc(ui: ^UI, id: Id) -> bool {
 	if !ui.window_focused do return false
 
-	previous, ok := prev_get(ui, id)
-	if ok && .Disabled in previous.flags do return false
+	if at := prev_find(ui, id); at >= 0 && .Disabled in ui.previous[at].flags do return false
 
 	if ui.active != 0 && ui.pointer.down[ui.active_button] {
 		return is_inside(ui, ui.active, id)
@@ -43,7 +42,8 @@ pointer_over :: proc(ui: ^UI, id: Id) -> bool {
 }
 
 @(private)
-pointer_over_raw :: proc(ui: ^UI, id: Id) -> bool {
+pointer_over_raw :: #force_inline proc(ui: ^UI, id: Id) -> bool {
+	if len(ui.chain) == 0 do return false
 	for chain_id in ui.chain {
 		if chain_id == id do return true
 	}
@@ -98,17 +98,37 @@ interact :: proc(ui: ^UI, id: Id) -> Result {
 interact_keys :: proc(ui: ^UI, id: Id, keys: Press_Keys) -> Result {
 	result: Result
 	result.id = id
-	previous, has_previous := prev_get(ui, id, build = true)
-	if has_previous do result.rect = previous.rect
-	disabled := has_previous && .Disabled in previous.flags
-	result.hovered = is_hovered(ui, id) && !disabled
+	at := prev_find(ui, id, true)
+	has_previous := at >= 0
+	prev_flags: Node_Flags
+	if has_previous {
+		prev := &ui.previous[at]
+		result.rect = prev.rect
+		prev_flags = prev.flags
+	}
+	disabled := .Disabled in prev_flags
+
+	if id != 0 {
+		watch_hover(ui, id)
+		if !disabled && ui.window_focused {
+			if ui.active != 0 && ui.pointer.down[ui.active_button] {
+				result.hovered = is_inside(ui, ui.active, id)
+			} else if ui.time >= ui.scroll_busy_until {
+				result.hovered = pointer_over_raw(ui, id)
+			}
+		}
+	}
 
 	if ui.active == id && ui.active_button == .Left {
 		over := pointer_over(ui, id)
 		result.pressed = ui.pointer.down[.Left] && over
 
 		no_drag := !ui.drag.active && !ui.drag.cancelled
-		if ui.pointer.released[.Left] && over && no_drag && !ui.pointer.cancelled && !ui.pointer.long_fired {
+		if ui.pointer.released[.Left] &&
+		   over &&
+		   no_drag &&
+		   !ui.pointer.cancelled &&
+		   !ui.pointer.long_fired {
 			result.clicked = true
 			result.double_clicked = ui.pointer.clicks == 2
 		}
@@ -123,8 +143,12 @@ interact_keys :: proc(ui: ^UI, id: Id, keys: Press_Keys) -> Result {
 		result.clicked = true
 		ui.a11y_press = 0
 
-		no_focus := previous.flags & {.No_Tab, .No_Click_Focus} == {.No_Tab, .No_Click_Focus}
-		can_focus := has_previous && .Focusable in previous.flags && .Disabled not_in previous.flags && !no_focus
+		no_focus := prev_flags & {.No_Tab, .No_Click_Focus} == {.No_Tab, .No_Click_Focus}
+		can_focus :=
+			has_previous &&
+			.Focusable in prev_flags &&
+			.Disabled not_in prev_flags &&
+			!no_focus
 		if can_focus && ui.focus != id && !ui.a11y_press_quiet {
 			set_focus(ui, id, true)
 			result.focused = true
@@ -133,8 +157,8 @@ interact_keys :: proc(ui: ^UI, id: Id, keys: Press_Keys) -> Result {
 	}
 
 	if result.focused && id != 0 {
-		is_button := .Clickable in previous.flags && .Focusable in previous.flags
-		takes_keys := previous.flags & {.Text_Input, .Selectable, .Disabled, .Region} != {}
+		is_button := .Clickable in prev_flags && .Focusable in prev_flags
+		takes_keys := prev_flags & {.Text_Input, .Selectable, .Disabled, .Region} != {}
 		if is_button && !takes_keys {
 			button_keys(ui, id, keys, &result)
 		}
@@ -203,7 +227,8 @@ compute_chain :: proc(ui: ^UI) {
 	exact := -1
 	for hit_idx := len(ui.prev_hits) - 1; hit_idx >= 0; hit_idx -= 1 {
 		hit := ui.prev_hits[hit_idx]
-		if rect_contains(hit.rect, at) && in_rounded(hit, at) {
+		local := hit_local(ui, hit, at) or_continue
+		if rect_contains(hit.rect, local) && in_rounded(hit, local) {
 			exact = hit_idx
 			break
 		}
@@ -222,8 +247,13 @@ compute_chain :: proc(ui: ^UI) {
 			}
 
 			grow := Vec2{max(0, MIN_TARGET - hit.rect.w) / 2, max(0, MIN_TARGET - hit.rect.h) / 2}
-			reach := Rect{hit.rect.x - grow.x, hit.rect.y - grow.y, hit.rect.w + grow.x * 2, hit.rect.h + grow.y * 2}
-			if rect_contains(reach, at) {
+			reach := Rect {
+				hit.rect.x - grow.x,
+				hit.rect.y - grow.y,
+				hit.rect.w + grow.x * 2,
+				hit.rect.h + grow.y * 2,
+			}
+			if local, ok := hit_local(ui, hit, at); ok && rect_contains(reach, local) {
 				exact = hit_idx
 				break
 			}
@@ -239,6 +269,49 @@ compute_chain :: proc(ui: ^UI) {
 		previous := prev_get(ui, id) or_break
 		id = previous.parent
 	}
+}
+
+// at, a point in the window, in the coordinates of a hit's frame (Box.transform); false outside
+// the clips around the frame or behind the viewer.
+@(private)
+hit_local :: proc(ui: ^UI, hit: Hit, at: Vec2) -> (Vec2, bool) {
+	if hit.frame <= 0 || int(hit.frame) >= len(ui.prev_frames) do return at, true
+
+	frame := ui.prev_frames[hit.frame]
+	if !rect_contains(frame.clip, at) do return {}, false
+
+	return mat3_point(frame.inverse, at)
+}
+
+// A point in the window in the coordinates the box id was laid out in, as last painted: where a
+// transformed box (Box.transform) and what is in it take the point. Unchanged for other boxes.
+local_point :: proc(ui: ^UI, id: Id, at: Vec2) -> Vec2 {
+	previous, ok := prev_get(ui, id)
+	if !ok || previous.frame <= 0 || int(previous.frame) >= len(ui.prev_frames) do return at
+
+	local, front := mat3_point(ui.prev_frames[previous.frame].inverse, at)
+	return local if front else at
+}
+
+// The pointer in the coordinates the box id was laid out in (local_point).
+pointer_local :: proc(ui: ^UI, id: Id) -> Vec2 {
+	return local_point(ui, id, pointer_pos(ui))
+}
+
+// A rect in the coordinates of node node_idx, just painted, as upright bounds in the window.
+@(private)
+screen_rect :: proc(ui: ^UI, node_idx: i32, rect: Rect) -> Rect {
+	if len(ui.prev_frames) <= 1 || int(node_idx) >= len(ui.previous) do return rect
+
+	painted := &ui.previous[node_idx]
+	if painted.id != ui.nodes[node_idx].id do return rect
+	if painted.frame <= 0 || int(painted.frame) >= len(ui.prev_frames) do return rect
+
+	frame := &ui.prev_frames[painted.frame]
+	bounds, ok := mat3_bounds(frame.world, rect)
+	if !ok do return {}
+
+	return rect_intersect(bounds, frame.clip)
 }
 
 @(private)
@@ -318,7 +391,7 @@ process_pointer :: proc(ui: ^UI) {
 		for id in hit_chain(ui) {
 			if .Scroll_Y not_in prev_get(ui, id).flags do continue
 
-			if click_target == sub_id(id, SCROLLBAR_TAG) || click_target == sub_id(id, SCROLLBAR_TAG + 0x100) {
+			if scrollbar_part(id, click_target) {
 				focus_target = 0
 				keep_focus = true
 			}
@@ -341,7 +414,7 @@ process_pointer :: proc(ui: ^UI) {
 		for id in hit_chain(ui) {
 			flags := prev_get(ui, id).flags
 			if .Scroll_Y in flags {
-				on_bar = click_target == sub_id(id, SCROLLBAR_TAG) || click_target == sub_id(id, SCROLLBAR_TAG + 0x100)
+				on_bar = scrollbar_part(id, click_target)
 				if !on_control || on_bar do ui.scroll_click = id
 				break
 			}
@@ -353,7 +426,10 @@ process_pointer :: proc(ui: ^UI) {
 		ui.tab_start = tab_start
 		if focus_target != 0 {
 			set_focus(ui, focus_target, false)
-		} else if ui.focus != 0 && !keep_focus && !pointer_over(ui, ui.focus) && !chain_has(ui, .No_Blur) {
+		} else if ui.focus != 0 &&
+		   !keep_focus &&
+		   !pointer_over(ui, ui.focus) &&
+		   !chain_has(ui, .No_Blur) {
 			set_focus(ui, 0, false)
 		}
 
@@ -409,7 +485,9 @@ default_frame_end :: proc(ui: ^UI) {
 
 	if ui.submit_from != 0 {
 		ui.submit_next = ui.submit_from
-	} else if ui.focus != 0 && .Clickable not_in prev_get(ui, ui.focus).flags && key_pressed(ui, .Enter) {
+	} else if ui.focus != 0 &&
+	   .Clickable not_in prev_get(ui, ui.focus).flags &&
+	   key_pressed(ui, .Enter) {
 		ui.submit_next = ui.focus
 	}
 	if ui.submit_next != 0 do ui.dirty = true

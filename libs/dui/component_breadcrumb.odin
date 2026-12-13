@@ -6,7 +6,12 @@ Breadcrumb :: struct {
 }
 
 // Draws a navigation trail whose last item is the current page. Returns the index of the link used, or -1.
-breadcrumb :: proc(ui: ^UI, items: []string, options: Breadcrumb = {}, loc := #caller_location) -> int {
+breadcrumb :: proc(
+	ui: ^UI,
+	items: []string,
+	options: Breadcrumb = {},
+	loc := #caller_location,
+) -> int {
 	id := make_id(ui, loc, options.key)
 	used := -1
 	if len(items) == 0 do return used
@@ -31,10 +36,27 @@ breadcrumb :: proc(ui: ^UI, items: []string, options: Breadcrumb = {}, loc := #c
 
 	label := "Breadcrumb"
 	if options.label != "" do label = options.label
-	enter_node(ui, id, {dir = .Row, align = .Center, gap = gap, width = grow(), role = .Navigation, label = label})
+	enter_node(
+		ui,
+		id,
+		{
+			dir = .Row,
+			align = .Center,
+			gap = gap,
+			width = grow(),
+			role = .Navigation,
+			label = label,
+		},
+	)
 
 	slash :: proc(ui: ^UI, id: Id, item_idx: int) {
-		slash_idx := add_node(ui, sub_id(id, u64(item_idx) + 0x5000), .Text, {text = ui.styles.muted}, {.Hidden_A11y})
+		slash_idx := add_node(
+			ui,
+			sub_id(id, u64(item_idx) + 0x5000),
+			.Text,
+			{text = ui.styles.muted},
+			{.Hidden_A11y},
+		)
 		set_text(ui, slash_idx, "/")
 	}
 
@@ -62,10 +84,8 @@ breadcrumb :: proc(ui: ^UI, items: []string, options: Breadcrumb = {}, loc := #c
 		if item_idx > 0 do slash(ui, id, item_idx)
 
 		if item_idx == last_idx {
-			current_idx := add_node(ui, sub_id(id, u64(item_idx) + 0x6000), .Text, {})
-			set_text(ui, current_idx, item)
-			ui.nodes[current_idx].wrap = false
-			ui.nodes[current_idx].a11y.current = .Page
+			current_idx := add_label_text(ui, sub_id(id, u64(item_idx) + 0x6000), item)
+			node_a11y_mut(ui, &ui.nodes[current_idx]).current = .Page
 		} else if link(ui, item, u64(id) ~ u64(item_idx)).clicked {
 			used = item_idx
 		}

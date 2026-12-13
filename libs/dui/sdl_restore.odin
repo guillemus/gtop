@@ -52,6 +52,13 @@ saved_open :: proc(host: ^Sdl_Host, config: Config, size: [2]i32) -> [2]i32 {
 	saved := &host.ui.saved
 	if !saved.has_frame do return size
 
+	// The same size in points when the display scale changed since (Windows).
+	if units := display_units(); units != saved.units {
+		for part_idx in 2 ..< 4 {
+			saved.frame[part_idx] = i32(f32(saved.frame[part_idx]) * units / saved.units + 0.5)
+		}
+		saved.units = units
+	}
 	return {saved.frame[2], saved.frame[3]}
 }
 
@@ -79,11 +86,17 @@ saved_enter_fullscreen :: proc(host: ^Sdl_Host) {
 
 	flags := sdl.GetWindowFlags(host.window)
 	current_time := f64(sdl.GetTicksNS() - host.start) / NS_PER_SECOND
-	if .FULLSCREEN in flags || current_time > FULLSCREEN_RETRY_FOR {
+	gave_up := host.fullscreen_until > 0 && current_time > host.fullscreen_until
+	if .FULLSCREEN in flags || gave_up {
 		saved.fullscreen = false
 		return
 	}
 	if .HIDDEN in flags do return
+
+	// Timed from the first request: a slow machine can take longer than that just to start.
+	if host.fullscreen_until == 0 {
+		host.fullscreen_until = current_time + FULLSCREEN_RETRY_FOR
+	}
 
 	if current_time >= host.fullscreen_at {
 		_ = sdl.SetWindowFullscreen(host.window, true)
@@ -146,7 +159,13 @@ saved_write :: proc(host: ^Sdl_Host) {
 		return
 	}
 	flags := sdl.GetWindowFlags(host.window)
-	text := saved_format(&host.ui, host.normal_frame, .FULLSCREEN in flags, .MAXIMIZED in flags)
+	text := saved_format(
+		&host.ui,
+		host.normal_frame,
+		.FULLSCREEN in flags,
+		.MAXIMIZED in flags,
+		window_units(host.window),
+	)
 
 	dir, _ := os.split_path(host.saved_path)
 	_ = os.make_directory_all(dir)

@@ -32,7 +32,12 @@ TIME_SEGMENT_NAMES := [Time_Segment]string {
 
 // Hour and minute segments, plus AM/PM on a 12 hour clock, following the system's hour cycle.
 // Left and Right move between them, Up and Down step with wrap, digits fill a segment.
-time_field :: proc(ui: ^UI, value: ^Time_Of_Day, options: Time_Field = {}, loc := #caller_location) -> Result {
+time_field :: proc(
+	ui: ^UI,
+	value: ^Time_Of_Day,
+	options: Time_Field = {},
+	loc := #caller_location,
+) -> Result {
 	style := options.style
 	if style == nil {
 		style = &ui.styles.field
@@ -185,8 +190,14 @@ time_field :: proc(ui: ^UI, value: ^Time_Of_Day, options: Time_Field = {}, loc :
 		if int(segment) >= count do break
 
 		if segment == .Minute {
-			sep_idx := add_node(ui, sub_id(id, 0x71a), .Text, {text = {color = style.placeholder}}, {.Hidden_A11y})
-			ui.nodes[sep_idx].text = ":"
+			sep_idx := add_node(
+				ui,
+				sub_id(id, 0x71a),
+				.Text,
+				{text = {color = style.placeholder}},
+				{.Hidden_A11y},
+			)
+			node_text_mut(ui, &ui.nodes[sep_idx]).text = ":"
 		}
 
 		segment_id := segment_ids[segment]
@@ -228,14 +239,13 @@ time_field :: proc(ui: ^UI, value: ^Time_Of_Day, options: Time_Field = {}, loc :
 		}
 
 		segment_idx := enter_node(ui, segment_id, segment_box)
-		node := &ui.nodes[segment_idx]
-		node.a11y.num = f64(part)
-		node.a11y.min = f64(part_min)
-		node.a11y.max = f64(part_max)
-		node.a11y.value = tclone(ui, shown)
+		seg_a11y := node_a11y_mut(ui, &ui.nodes[segment_idx])
+		seg_a11y.num = f64(part)
+		seg_a11y.min = f64(part_min)
+		seg_a11y.max = f64(part_max)
+		seg_a11y.value = tclone(ui, shown)
 
-		text_idx := add_node(ui, sub_id(segment_id, 1), .Text, {})
-		ui.nodes[text_idx].text = tclone(ui, shown)
+		add_label_text(ui, sub_id(segment_id, 1), shown)
 		leave(ui)
 
 		if ui.a11y_step_id == segment_id && !options.disabled {
@@ -244,7 +254,7 @@ time_field :: proc(ui: ^UI, value: ^Time_Of_Day, options: Time_Field = {}, loc :
 		}
 	}
 
-	ui.nodes[frame_idx].a11y.value = format_time(value^, ui.system.hour_cycle, ui.temp)
+	node_a11y_mut(ui, &ui.nodes[frame_idx]).value = format_time(value^, ui.system.hour_cycle, ui.temp)
 	leave(ui)
 
 	if value^ != old_value {
@@ -258,7 +268,13 @@ time_field :: proc(ui: ^UI, value: ^Time_Of_Day, options: Time_Field = {}, loc :
 }
 
 @(private = "file")
-time_part :: proc(time: Time_Of_Day, segment: Time_Segment, twelve: bool) -> (part, part_min, part_max: int) {
+time_part :: proc(
+	time: Time_Of_Day,
+	segment: Time_Segment,
+	twelve: bool,
+) -> (
+	part, part_min, part_max: int,
+) {
 	switch segment {
 	case .Hour:
 		if twelve {

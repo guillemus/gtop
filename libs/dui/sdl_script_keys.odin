@@ -163,6 +163,17 @@ script_keys :: proc(host: ^Sdl_Host, command, arg: string) -> bool {
 	return true
 }
 
+// The key-ups of a key's modifiers after the key, as a person lets go, so a later wheel or click
+// doesn't still see them (Ctrl+wheel zooms on Windows and Linux). Held ones (hold:) stay down.
+mods_up :: proc(host: ^Sdl_Host, keymod: sdl.Keymod, events: ^[dynamic]sdl.Event) {
+	state := keymod
+	for entry in MOD_KEYS {
+		if entry.mod not_in keymod || entry.mod in pointer_held do continue
+		state -= {entry.mod}
+		append(events, ev_key(host, entry.key, state, false))
+	}
+}
+
 // Splits "command:arg" and returns the SDL events it sends, for repeat: and burst:.
 keys_spec :: proc(host: ^Sdl_Host, spec: string) -> ([]sdl.Event, string) {
 	colon_idx := strings.index_byte(spec, ':')
@@ -197,6 +208,7 @@ keys_spec_events :: proc(host: ^Sdl_Host, command, arg: string) -> ([]sdl.Event,
 
 		if command == "key" || command == "keyup" {
 			append(&events, ev_key(host, keycode, keymod, false))
+			mods_up(host, keymod, &events)
 		}
 
 	case "keytext":
@@ -301,7 +313,10 @@ keys_dead :: proc(host: ^Sdl_Host, arg: string) {
 	composed_runes := utf8.string_to_runes(dead.composed, context.temp_allocator)
 	for base_rune, rune_idx in base_runes {
 		if base_rune == letter {
-			commit = utf8.runes_to_string(composed_runes[rune_idx:rune_idx + 1], context.temp_allocator)
+			commit = utf8.runes_to_string(
+				composed_runes[rune_idx:rune_idx + 1],
+				context.temp_allocator,
+			)
 		}
 	}
 

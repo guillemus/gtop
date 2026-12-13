@@ -8,35 +8,39 @@ import "core:strings"
 import sdl "libs/sdl3"
 
 Sdl_Host :: struct {
-	stats:         Stats,
-	window:        ^sdl.Window,
-	win:           Window,
-	ui:            UI,
-	out:           ^Output,
-	use_fake:      bool,
-	quit:          bool,
-	start:         u64,
-	more_frames:   bool,
-	check_skip:    bool,
-	rendered_at:   u64,
-	script:        Script,
-	frames:        int,
-	paints:        int,
-	paint_at:      f64,
+	stats:            Stats,
+	window:           ^sdl.Window,
+	win:              Window,
+	ui:               UI,
+	out:              ^Output,
+	use_fake:         bool,
+	quit:             bool,
+	start:            u64,
+	more_frames:      bool,
+	check_skip:       bool,
+	// A button release held for the next frame (splits_click).
+	held_up:          sdl.Event,
+	holding_up:       bool,
+	rendered_at:      u64,
+	script:           Script,
+	frames:           int,
+	paints:           int,
+	paint_at:         f64,
 	// The longest frame since the script's frames:mark, in wall time, for expect-frame-ms.
-	slowest_ns:    u64,
-	app:           App_Proc,
-	data:          rawptr,
-	trace:         Trace,
-	saved_path:    string,
-	normal_frame:  [4]i32,
-	fullscreen_at: f64,
-	config:        Config,
+	slowest_ns:       u64,
+	app:              App_Proc,
+	data:             rawptr,
+	trace:            Trace,
+	saved_path:       string,
+	normal_frame:     [4]i32,
+	fullscreen_at:    f64,
+	fullscreen_until: f64,
+	config:           Config,
 	// Windows opened with open_window; each runs the app with its own UI. main points
 	// back from them to the first window's host.
-	windows:       [dynamic]^Sdl_Host,
-	main:          ^Sdl_Host,
-	want_windows:  int,
+	windows:          [dynamic]^Sdl_Host,
+	main:             ^Sdl_Host,
+	want_windows:     int,
 }
 
 DEFAULT_WINDOW_SIZE :: [2]i32{1100, 760}
@@ -62,6 +66,14 @@ shape_tramp :: proc(user: rawptr, font: Font, size: f32, text: string, rtl: bool
 @(private)
 image_tramp :: proc(user: rawptr, src: string) -> Image_Info {
 	host := (^Sdl_Host)(user)
+	when DUI_TEST {
+		if script_args.no_gpu {
+			out_println("FAIL image needs a rendered run:", src)
+			host.script.fails += 1
+			host.quit = true
+			return {}
+		}
+	}
 	return gpu_image_info(&host.win.gpu, src)
 }
 
@@ -78,6 +90,19 @@ wake_tramp :: proc(user: rawptr) {
 
 host_open :: proc(host: ^Sdl_Host, config: Config) -> bool {
 	config := config
+	// dui draws the text being composed in the field. Without this, SDL on X11 asks the input
+	// method to draw it in a window of its own, and ibus without a panel draws nothing; on Windows
+	// SDL sends no composition at all and the IME draws it in its own window. The candidate list
+	// stays the input method's.
+	when ODIN_OS == .Linux || ODIN_OS == .Windows {
+		_ = sdl.SetHint(sdl.HINT_IME_IMPLEMENTED_UI, "composition")
+	}
+	when DUI_TEST {
+		script_parse_args()
+		if script_args.no_gpu {
+			_ = sdl.SetHintWithPriority(sdl.HINT_VIDEO_DRIVER, "dummy", .OVERRIDE)
+		}
+	}
 	if !sdl.Init({.VIDEO}) {
 		fmt.eprintln("SDL_Init:", sdl.GetError())
 		return false
@@ -91,6 +116,11 @@ host_open :: proc(host: ^Sdl_Host, config: Config) -> bool {
 	}
 	when DUI_TEST {
 		script_load(&host.script)
+		if script_args.no_gpu && !script_no_gpu_ok(&host.script, config) {
+			script_free(&host.script)
+			sdl.Quit()
+			return false
+		}
 		host.use_fake = host.script.active
 		clip_scripted = host.use_fake
 		os_drag.scripted = host.script.active
@@ -102,7 +132,8 @@ host_open :: proc(host: ^Sdl_Host, config: Config) -> bool {
 			size = host.script.size
 		}
 	}
-	size = saved_open(host, config, size)
+	units := display_units()
+	size = saved_open(host, config, to_units(size, units))
 	maximize := config.maximize && !host.ui.saved.has_frame
 	when DUI_TEST {
 		if host.script.size != {} do maximize = false
@@ -124,19 +155,29 @@ host_open :: proc(host: ^Sdl_Host, config: Config) -> bool {
 		fmt.eprintln("SDL_CreateWindow:", sdl.GetError())
 		return false
 	}
-	if config.min_size != {} do _ = sdl.SetWindowMinimumSize(host.window, config.min_size.x, config.min_size.y)
+	if config.min_size != {} {
+		min_size := to_units(config.min_size, window_units(host.window))
+		_ = sdl.SetWindowMinimumSize(host.window, min_size.x, min_size.y)
+	}
 	saved_place(host)
+	when ODIN_OS == .Windows {
+		fit := !maximize && !host.ui.saved.has_frame
+		when DUI_TEST {
+			if host.script.active do fit = false
+		}
+		if fit do window_fit_screen(host.window)
+	}
 	host.config = config
 
 	dui_host := Host {
 		user                = host,
-		platform            = .Mac,
+		platform            = NATIVE_PLATFORM,
 		shape               = shape_tramp,
 		file_panel          = file_panel_show,
 		image               = image_tramp,
 		wake                = wake_tramp,
 		substitutions_panel = substitutions_panel_tramp,
-		native_menus        = ODIN_OS == .Darwin && !host.script.active,
+		native_menus        = ODIN_OS == .Darwin && !config.drawn_menus && !host.script.active,
 	}
 	window_clipboard(&dui_host)
 	ui_init(&host.ui, dui_host)
@@ -154,7 +195,19 @@ host_open :: proc(host: ^Sdl_Host, config: Config) -> bool {
 	host.win.hz = config.hz
 	when DUI_TEST do if script_args.hz > 0 do host.win.hz = script_args.hz
 	window_attach(&host.win, host.window, &host.ui)
-	if !window_gpu_open(&host.win, host_gpu_setup, host) do return false
+	if DUI_TEST && script_args.no_gpu {
+		// The same shaper and fonts drive layout and hit testing. With no device the
+		// window frame helpers skip rasterization, uploads and presentation.
+		r := &host.win.gpu
+		r.window = host.window
+		r.density = host.ui.density
+		r.hz = host.win.hz
+		refresh_rate(r)
+		if !text_init(r) do return false
+		host.ui.fonts = load_fonts(r, config)
+	} else if !window_gpu_open(&host.win, host_gpu_setup, host) {
+		return false
+	}
 	if shown do _ = sdl.ShowWindow(host.window)
 
 	when DUI_TRACE do trace_open(host)
@@ -173,38 +226,43 @@ host_gpu_setup :: proc(renderer: ^Renderer, user: rawptr) {
 		return
 	}
 
+	host.ui.fonts = load_fonts(renderer, host.config)
+	if host.config.gpu_setup != nil do host.config.gpu_setup(&host.ui, renderer, host.data)
+}
+
+load_fonts :: proc(renderer: ^Renderer, config: Config) -> Font_Set {
 	regular := first_font(default_fonts[:])
-	if host.config.font != nil {
-		regular = host.config.font
+	if config.font != nil {
+		regular = config.font
 	}
 
 	bold := regular
-	if host.config.font_bold != nil {
-		bold = host.config.font_bold
+	if config.font_bold != nil {
+		bold = config.font_bold
 	}
 
 	mono := first_font(default_mono_fonts[:])
-	if host.config.font_mono != nil {
-		mono = host.config.font_mono
+	if config.font_mono != nil {
+		mono = config.font_mono
 	}
 
 	medium := regular
-	if host.config.font_medium != nil {
-		medium = host.config.font_medium
+	if config.font_medium != nil {
+		medium = config.font_medium
 	}
 
 	italic := regular
-	if host.config.font_italic != nil {
-		italic = host.config.font_italic
+	if config.font_italic != nil {
+		italic = config.font_italic
 	}
 
 	medium_weight: u16 = MEDIUM_WEIGHT
-	if host.config.font_medium != nil {
+	if config.font_medium != nil {
 		medium_weight = AS_DESIGNED
 	}
 
 	bold_weight: u16 = BOLD_WEIGHT
-	if host.config.font_bold != nil {
+	if config.font_bold != nil {
 		bold_weight = AS_DESIGNED
 	}
 
@@ -212,49 +270,79 @@ host_gpu_setup :: proc(renderer: ^Renderer, user: rawptr) {
 	medium_font := add_font(renderer, medium, medium_weight)
 	bold_font := add_font(renderer, bold, bold_weight)
 	mono_font := add_font(renderer, mono, REGULAR_WEIGHT)
-	italic_font := add_font(renderer, italic, REGULAR_WEIGHT, host.config.font_italic == nil)
+	italic_font := add_font(renderer, italic, REGULAR_WEIGHT, config.font_italic == nil)
 
 	bold_italic_font: Font
-	if host.config.font_bold_italic != nil {
-		bold_italic_font = add_font(renderer, host.config.font_bold_italic, AS_DESIGNED)
+	if config.font_bold_italic != nil {
+		bold_italic_font = add_font(renderer, config.font_bold_italic, AS_DESIGNED)
 	} else {
 		bold_italic_font = add_font(renderer, bold, bold_weight, true)
 	}
 
-	fallbacks := host.config.fallbacks
+	fallbacks := config.fallbacks
 	if fallbacks == nil {
 		fallbacks = default_fallbacks[:]
 	}
 	for fallback in fallbacks {
 		add_fallback(renderer, fallback)
 	}
-	if host.config.fallbacks == nil && os.exists(string(DEFAULT_EMOJI_FONT)) {
-		add_fallback(renderer, DEFAULT_EMOJI_FONT)
+	if config.fallbacks == nil && os.exists(string(default_emoji_font)) {
+		add_fallback(renderer, default_emoji_font)
 	}
 
-	host.ui.fonts = {
-		regular     = regular_font,
-		medium      = medium_font,
-		bold        = bold_font,
-		mono        = mono_font,
-		italic      = italic_font,
+	return {
+		regular = regular_font,
+		medium = medium_font,
+		bold = bold_font,
+		mono = mono_font,
+		italic = italic_font,
 		bold_italic = bold_italic_font,
 	}
-	if host.config.gpu_setup != nil do host.config.gpu_setup(&host.ui, renderer, host.data)
 }
 
 MEDIUM_WEIGHT :: 500
 
 when ODIN_OS == .Darwin {
-	default_fonts := [?]cstring{"/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"}
-	default_mono_fonts := [?]cstring{"/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc"}
+	NATIVE_PLATFORM :: Platform.Mac
+} else when ODIN_OS == .Windows {
+	NATIVE_PLATFORM :: Platform.Windows
+} else {
+	NATIVE_PLATFORM :: Platform.Linux
+}
+
+when ODIN_OS == .Darwin {
+	default_fonts := [?]cstring {
+		"/System/Library/Fonts/SFNS.ttf",
+		"/System/Library/Fonts/Helvetica.ttc",
+	}
+	default_mono_fonts := [?]cstring {
+		"/System/Library/Fonts/SFNSMono.ttf",
+		"/System/Library/Fonts/Menlo.ttc",
+	}
 	default_fallbacks := [?]cstring {
 		"/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
 		"/System/Library/Fonts/GeezaPro.ttc",
 		"/System/Library/Fonts/SFHebrew.ttf",
 		"/System/Library/Fonts/Apple Symbols.ttf",
 	}
-	DEFAULT_EMOJI_FONT :: cstring("/System/Library/Fonts/Apple Color Emoji.ttc")
+	default_emoji_font: cstring = "/System/Library/Fonts/Apple Color Emoji.ttc"
+} else when ODIN_OS == .Windows {
+	// Names in the Fonts folder, which sdl_fonts_windows.odin puts in front at startup. Segoe UI
+	// covers Arabic, Hebrew and other scripts Segoe UI Variable lacks; Yu Gothic draws Han as
+	// Japanese, as Hiragino does on macOS.
+	default_fonts := [?]cstring{"SegUIVar.ttf", "segoeui.ttf"}
+	default_mono_fonts := [?]cstring{"CascadiaMono.ttf", "consola.ttf"}
+	default_fallbacks := [?]cstring {
+		"segoeui.ttf",
+		"YuGothR.ttc",
+		"msyh.ttc",
+		"malgun.ttf",
+		"Nirmala.ttc",
+		"LeelawUI.ttf",
+		"ebrima.ttf",
+		"seguisym.ttf",
+	}
+	default_emoji_font: cstring = "seguiemj.ttf"
 } else {
 	// Debian's paths; the Linux test image (tests/linux) installs these.
 	default_fonts := [?]cstring {
@@ -271,7 +359,7 @@ when ODIN_OS == .Darwin {
 		"/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
 		"/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
 	}
-	DEFAULT_EMOJI_FONT :: cstring("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf")
+	default_emoji_font: cstring = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"
 }
 
 @(private)
@@ -289,9 +377,12 @@ host_close :: proc(host: ^Sdl_Host) {
 	delete(host.windows)
 	when DUI_TRACE do trace_close(host)
 	saved_close(host)
+	when DUI_TEST do if script_args.no_gpu do text_destroy(&host.win.gpu)
 	window_close_gpu(host)
 	when DUI_TEST do script_free(&host.script)
 	sdl.Quit()
+	// SDL_Quit drops the event watch that counts clipboard changes.
+	when ODIN_OS != .Darwin && ODIN_OS != .Windows do clip_watching = false
 }
 
 @(private)
@@ -316,9 +407,8 @@ extra_open :: proc(host: ^Sdl_Host) -> ^Sdl_Host {
 	w, h: i32
 	_ = sdl.GetWindowSize(from.window, &w, &h)
 	flags: sdl.WindowFlags = {.RESIZABLE, .HIGH_PIXEL_DENSITY}
-	if .HIDDEN in sdl.GetWindowFlags(host.window) {
-		flags += {.HIDDEN}
-	}
+	// Shown once attached, as the first window is: AccessKit on Windows needs it hidden till then.
+	shown := .HIDDEN not_in sdl.GetWindowFlags(host.window)
 
 	extra := new(Sdl_Host)
 	extra^ = {
@@ -329,7 +419,7 @@ extra_open :: proc(host: ^Sdl_Host) -> ^Sdl_Host {
 		start    = host.start,
 		use_fake = host.use_fake,
 	}
-	extra.window = sdl.CreateWindow(host.config.title, w, h, flags)
+	extra.window = sdl.CreateWindow(host.config.title, w, h, flags + {.HIDDEN})
 	if extra.window == nil {
 		fmt.eprintln("SDL_CreateWindow:", sdl.GetError())
 		free(extra)
@@ -358,6 +448,7 @@ extra_open :: proc(host: ^Sdl_Host) -> ^Sdl_Host {
 		free(extra)
 		return nil
 	}
+	if shown do _ = sdl.ShowWindow(extra.window)
 	append(&host.windows, extra)
 	return extra
 }
@@ -432,10 +523,35 @@ dispatch :: proc(host: ^Sdl_Host, event: ^sdl.Event) {
 	handle(target, event)
 }
 
+// A release that comes in the same batch of events as its press waits for the next frame, so
+// that frame sees the button down, as widgets that act on a held press need (selecting a word on
+// a double click). A touchpad tap on Linux sends both at once.
+@(private)
+splits_click :: proc(host: ^Sdl_Host, event: ^sdl.Event) -> bool {
+	if event.type != .MOUSE_BUTTON_UP || host.ui.host.platform == .Mac do return false
+
+	target := host
+	for extra in host.windows {
+		if sdl.GetWindowID(extra.window) == event.button.windowID do target = extra
+	}
+	for pressed in target.ui.pointer.pressed {
+		if pressed do return true
+	}
+	return false
+}
+
 // Runs a frame in every extra window, opens the ones asked for and closes the closed ones.
 @(private)
 extra_frames :: proc(host: ^Sdl_Host) {
 	for host.want_windows > 0 {
+		when DUI_TEST {
+			if script_args.no_gpu {
+				out_println("FAIL extra windows need a rendered run")
+				host.script.fails += 1
+				host.quit = true
+				return
+			}
+		}
 		host.want_windows -= 1
 		if extra := extra_open(host); extra != nil {
 			frame(extra)
@@ -482,6 +598,19 @@ extra_timeout :: proc(host: ^Sdl_Host, timeout: i32) -> i32 {
 	if host.want_windows > 0 do return 0
 
 	return timeout
+}
+
+@(private)
+extra_all_quiet :: proc(host: ^Sdl_Host) -> bool {
+	for extra in host.windows {
+		if extra.out == nil || extra.out.rerun || extra.more_frames || extra.out.next_frame {
+			return false
+		}
+		if extra.out.wake_at > 0 && now(extra) >= extra.out.wake_at {
+			return false
+		}
+	}
+	return true
 }
 
 handle :: proc(host: ^Sdl_Host, event: ^sdl.Event) {
@@ -537,7 +666,12 @@ skip_check :: proc(host: ^Sdl_Host, hash: u64, cursor: Cursor, wake_at: f64, pas
 
 	host.stats.wrong_skips += 1
 	pos := host.ui.pointer.raw_pos
-	said := fmt.tprintf("FAIL a pointer move to %.0f,%.0f would have run no frame, but %s", pos.x, pos.y, what)
+	said := fmt.tprintf(
+		"FAIL a pointer move to %.0f,%.0f would have run no frame, but %s",
+		pos.x,
+		pos.y,
+		what,
+	)
 	when DUI_TEST {
 		if host.script.active {
 			out_println(said)
@@ -556,7 +690,7 @@ frame :: proc(host: ^Sdl_Host) {
 
 	window_width, window_height: i32
 	_ = sdl.GetWindowSize(host.window, &window_width, &window_height)
-	window_size := Vec2{f32(window_width), f32(window_height)}
+	window_size := Vec2{f32(window_width), f32(window_height)} / window_units(host.window)
 
 	check_skip := host.check_skip
 	host.check_skip = false
@@ -602,6 +736,13 @@ frame :: proc(host: ^Sdl_Host) {
 	commands := out.commands
 	when DUI_TEST do commands = script_overlay(host, commands)
 	host.win.on_rendered = host_rendered
+	direct_ok := host.config.on_rendered == nil
+	when DUI_TEST {
+		if host.script.pending_shot != "" || host.script.record.on {
+			direct_ok = false
+		}
+	}
+	host.win.direct_ok = direct_ok
 	render_start := sdl.GetTicksNS()
 	if window_paint(&host.win, out, commands) {
 		host.stats.render_ms = f64(host.rendered_at - render_start) / NS_PER_MS
@@ -609,6 +750,14 @@ frame :: proc(host: ^Sdl_Host) {
 		host.stats.paints += 1
 		host.paints += 1
 		host.paint_at = now(host)
+	} else if !host.more_frames && !out.next_frame {
+		allow_trim := true
+		when DUI_TEST {
+			if host.script.record.on || host.script.pending_shot != "" {
+				allow_trim = false
+			}
+		}
+		if allow_trim do _ = window_trim_if_idle(&host.win)
 	}
 
 	more, gpu_ok := window_frame_end(&host.win)

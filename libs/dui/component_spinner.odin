@@ -42,7 +42,13 @@ spinner :: proc(ui: ^UI, options: Spinner = {}, loc := #caller_location) -> Resu
 			if behind < 0 do behind += 1
 			faded := paint.color
 			faded.a = u8(f32(paint.color.a) * (1 - behind * 0.8))
-			draw_line(ui, center + direction * radius * 0.5, center + direction * radius, radius * 0.2, faded)
+			draw_line(
+				ui,
+				center + direction * radius * 0.5,
+				center + direction * radius,
+				radius * 0.2,
+				faded,
+			)
 		}
 	}
 
@@ -55,7 +61,7 @@ spinner :: proc(ui: ^UI, options: Spinner = {}, loc := #caller_location) -> Resu
 		key    = options.key,
 	}
 	result := custom(ui, box, draw, paint, loc)
-	info := &ui.nodes[ui.last_node].a11y
+	info := node_a11y_mut(ui, &ui.nodes[ui.last_node])
 	info.max = 1
 	info.indeterminate = true
 	info.states += {.Busy}

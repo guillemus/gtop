@@ -113,7 +113,12 @@ hsv_to_color :: proc(hue, saturation, brightness: f32, alpha: f32 = 1) -> Color 
 		return u8(clamp(math.round(channel * 255), 0, 255))
 	}
 
-	return {to_byte(red + min_channel), to_byte(green + min_channel), to_byte(blue + min_channel), to_byte(alpha)}
+	return {
+		to_byte(red + min_channel),
+		to_byte(green + min_channel),
+		to_byte(blue + min_channel),
+		to_byte(alpha),
+	}
 }
 
 color_to_hsv :: proc(color: Color) -> (hue, saturation, brightness: f32) {
@@ -149,7 +154,14 @@ color_hex :: proc(color: Color, allocator := context.temp_allocator) -> string {
 		return fmt.aprintf("#%02X%02X%02X", color.r, color.g, color.b, allocator = allocator)
 	}
 
-	return fmt.aprintf("#%02X%02X%02X%02X", color.r, color.g, color.b, color.a, allocator = allocator)
+	return fmt.aprintf(
+		"#%02X%02X%02X%02X",
+		color.r,
+		color.g,
+		color.b,
+		color.a,
+		allocator = allocator,
+	)
 }
 
 // Accepts RGB, RGBA, RRGGBB and RRGGBBAA, with or without a leading #.
@@ -288,10 +300,10 @@ bar :: proc(ui: ^UI, id: Id, options: Bar) -> Result {
 			border_above = true,
 		},
 	)
-	bar_node := &ui.nodes[bar_idx]
-	bar_node.a11y.value = tclone(ui, options.text)
-	bar_node.a11y.num = f64(options.fraction)
-	bar_node.a11y.max = 1
+	bar_a11y := node_a11y_mut(ui, &ui.nodes[bar_idx])
+	bar_a11y.value = tclone(ui, options.text)
+	bar_a11y.num = f64(options.fraction)
+	bar_a11y.max = 1
 
 	// Clips are square, so round caps in the end colours sit under the segments' ends.
 	if len(options.segments) > 0 {
@@ -314,7 +326,12 @@ bar :: proc(ui: ^UI, id: Id, options: Bar) -> Result {
 	}
 
 	for gradient, segment_idx in options.segments {
-		add_node(ui, sub_id(id, 0x6a + u64(segment_idx)), .Box, {width = grow(), height = grow(), gradient = gradient})
+		add_node(
+			ui,
+			sub_id(id, 0x6a + u64(segment_idx)),
+			.Box,
+			{width = grow(), height = grow(), gradient = gradient},
+		)
 	}
 
 	thumb_box := Box {
@@ -359,14 +376,20 @@ editor_sync :: proc(state: ^Color_Editor_State, color: Color) {
 
 // The colour's area, hue and alpha bars and swatch row, for apps that build their own picker
 // panel. `changed` is set while editing, `committed` when a drag ends or a swatch is picked.
-color_editor :: proc(ui: ^UI, value: ^Color, options: Color_Editor = {}, loc := #caller_location) -> Result {
+color_editor :: proc(
+	ui: ^UI,
+	value: ^Color,
+	options: Color_Editor = {},
+	loc := #caller_location,
+) -> Result {
 	id := make_id(ui, loc, options.key)
 	editor_state, _ := get_state(ui, sub_id(id, 0xc01), Color_Editor_State)
 
 	width := options.width > 0 ? options.width : AREA_W
 	enter_node(ui, id, {dir = .Column, gap = ui.styles.popover.gap, width = fixed(width)})
 	result := color_editor_parts(ui, id, editor_state, value, options)
-	if options.swatches != nil && swatch_row(ui, id, editor_state, value, options.swatches, width) {
+	if options.swatches != nil &&
+	   swatch_row(ui, id, editor_state, value, options.swatches, width) {
 		result.changed = true
 		result.committed = true
 	}
@@ -470,7 +493,15 @@ color_editor_parts :: proc(
 		},
 	)
 	// Both axes sit on the thumb, so a click on it keeps the colour.
-	channel :: proc(ui: ^UI, id: Id, label: string, amount: f32, thumb_pos: Vec2, fill: Color, extra: Node_Flags) {
+	channel :: proc(
+		ui: ^UI,
+		id: Id,
+		label: string,
+		amount: f32,
+		thumb_pos: Vec2,
+		fill: Color,
+		extra: Node_Flags,
+	) {
 		channel_idx := add_node(
 			ui,
 			id,
@@ -494,10 +525,10 @@ color_editor_parts :: proc(
 			},
 			extra,
 		)
-		channel_node := &ui.nodes[channel_idx]
-		channel_node.a11y.value = percent_text(amount)
-		channel_node.a11y.num = f64(amount)
-		channel_node.a11y.max = 1
+		channel_a11y := node_a11y_mut(ui, &ui.nodes[channel_idx])
+		channel_a11y.value = percent_text(amount)
+		channel_a11y.num = f64(amount)
+		channel_a11y.max = 1
 	}
 
 	thumb_at := Vec2{state.saturation, 1 - state.brightness}
@@ -609,7 +640,14 @@ swatch_row :: proc(
 	enter_node(
 		ui,
 		list_id,
-		{dir = .Row, gap = 6, wrap = true, width = fixed(width), role = .Listbox, label = "Swatches"},
+		{
+			dir = .Row,
+			gap = 6,
+			wrap = true,
+			width = fixed(width),
+			role = .Listbox,
+			label = "Swatches",
+		},
 	)
 	roving_begin(ui, list_id)
 	for swatch, swatch_idx in swatches {
@@ -643,7 +681,7 @@ swatch_row :: proc(
 
 		swatch_node_idx := enter_node(ui, swatch_id, swatch_box, {.Roving_Item})
 		if selected {
-			ui.nodes[swatch_node_idx].a11y.states += {.Selected}
+			node_a11y_mut(ui, &ui.nodes[swatch_node_idx]).states += {.Selected}
 			mark_stop(ui, swatch_id)
 			icon_child(ui, swatch_id, 1, .Check, 14, {255, 255, 255, 255})
 		}
@@ -657,19 +695,32 @@ swatch_row :: proc(
 
 // A button showing a colour; it opens a panel with a saturation and brightness area,
 // hue and alpha sliders, a hex field and swatches.
-color_well :: proc(ui: ^UI, value: ^Color, options: Color_Well = {}, loc := #caller_location) -> Result {
+color_well :: proc(
+	ui: ^UI,
+	value: ^Color,
+	options: Color_Well = {},
+	loc := #caller_location,
+) -> Result {
 	id := make_id(ui, loc, options.key)
 	result := interact(ui, id)
 	well_state, _ := get_state(ui, sub_id(id, 0xc01), Color_Well_State, color_well_destroy)
 
-	box := button_box(ui, {variant = .Outline, width = fixed(44), disabled = options.disabled, label = options.label})
+	box := button_box(
+		ui,
+		{
+			variant = .Outline,
+			width = fixed(44),
+			disabled = options.disabled,
+			label = options.label,
+		},
+	)
 	box.padding = all(4)
 	well_idx := enter_node(ui, id, box)
-	well := &ui.nodes[well_idx]
-	well.a11y.value = color_hex(value^, ui.temp)
-	well.a11y.states += {.Has_Popup}
+	well_a11y := node_a11y_mut(ui, &ui.nodes[well_idx])
+	well_a11y.value = color_hex(value^, ui.temp)
+	well_a11y.states += {.Has_Popup}
 	if well_state.open {
-		well.a11y.states += {.Expanded}
+		well_a11y.states += {.Expanded}
 	}
 
 	add_node(
@@ -695,7 +746,13 @@ color_well :: proc(ui: ^UI, value: ^Color, options: Color_Well = {}, loc := #cal
 	changed := false
 	push_scope(ui, u64(id))
 	if popover(ui, &well_state.open, {label = options.label, anchor = id}) {
-		parts := color_editor_parts(ui, id, &well_state.editor, value, {no_alpha = options.no_alpha})
+		parts := color_editor_parts(
+			ui,
+			id,
+			&well_state.editor,
+			value,
+			{no_alpha = options.no_alpha},
+		)
 		if parts.changed do changed = true
 		if parts.committed do result.committed = true
 
@@ -707,7 +764,11 @@ color_well :: proc(ui: ^UI, value: ^Color, options: Color_Well = {}, loc := #cal
 			strings.write_string(&well_state.hex, hex_now)
 		}
 
-		hex := field(ui, &well_state.hex, {label = "Hex", width = fixed(AREA_W), mono = true, id = hex_field_id})
+		hex := field(
+			ui,
+			&well_state.hex,
+			{label = "Hex", width = fixed(AREA_W), mono = true, id = hex_field_id},
+		)
 		well_state.hex_focused = hex.focused
 		if hex.committed {
 			if parsed, ok := parse_color_hex(strings.to_string(well_state.hex)); ok {

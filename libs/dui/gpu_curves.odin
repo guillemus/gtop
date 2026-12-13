@@ -58,16 +58,7 @@ scratch: struct {
 }
 
 glyph_store_init :: proc(store: ^Glyph_Store) {
-	store.curves = make([dynamic][4]f32, 0, 1 << 14)
-	store.bands = make([dynamic]u32, 0, 1 << 15)
-	store.glyphs = make(map[u64]Vector_Glyph, 1024)
-	store.colors = make(map[u64]Vector_Glyph, 64)
-	if scratch.curves == nil {
-		scratch.curves = make([dynamic]Curve, 0, 256)
-	}
-	if scratch.band == nil {
-		scratch.band = make([dynamic]Band_Entry, 0, 256)
-	}
+	// Grow lazily on the first large vector or COLR glyph.
 }
 
 glyph_store_destroy :: proc(store: ^Glyph_Store) {
@@ -99,7 +90,13 @@ glyph_store_begin_frame :: proc(store: ^Glyph_Store) {
 }
 
 glyph_store_upload :: proc(renderer: ^Renderer, store: ^Glyph_Store) {
-	upload :: proc(renderer: ^Renderer, which: i32, data: rawptr, elem_size, count: int, sent, buffer_cap: ^int) {
+	upload :: proc(
+		renderer: ^Renderer,
+		which: i32,
+		data: rawptr,
+		elem_size, count: int,
+		sent, buffer_cap: ^int,
+	) {
 		if count == sent^ do return
 
 		if count > buffer_cap^ {
@@ -141,7 +138,14 @@ glyph_store_upload :: proc(renderer: ^Renderer, store: ^Glyph_Store) {
 	)
 }
 
-vector_glyph :: proc(renderer: ^Renderer, font: int, glyph: u32) -> (vector: Vector_Glyph, ok, pending: bool) {
+vector_glyph :: proc(
+	renderer: ^Renderer,
+	font: int,
+	glyph: u32,
+) -> (
+	vector: Vector_Glyph,
+	ok, pending: bool,
+) {
 	store := &renderer.store
 	key := u64(font) << 48 | u64(glyph)
 	if cached, found := store.glyphs[key]; found {
@@ -157,7 +161,12 @@ vector_glyph :: proc(renderer: ^Renderer, font: int, glyph: u32) -> (vector: Vec
 	return vector, vector.base != NO_VECTOR, false
 }
 
-vector_glyph_build :: proc(store: ^Glyph_Store, font: int, face: ^Face, glyph: u32) -> Vector_Glyph {
+vector_glyph_build :: proc(
+	store: ^Glyph_Store,
+	font: int,
+	face: ^Face,
+	glyph: u32,
+) -> Vector_Glyph {
 	key := u64(font) << 48 | u64(glyph)
 	if cached, found := store.glyphs[key]; found {
 		return cached
@@ -360,7 +369,9 @@ emit :: proc(store: ^Glyph_Store, p1, p2, p3: [2]f32) {
 @(private = "file")
 cubic_to_quads :: proc(store: ^Glyph_Store, p0, p1, p2, p3: [2]f32) {
 	third_difference := p3 - 3 * p2 + 3 * p1 - p0
-	difference_length := math.sqrt(third_difference.x * third_difference.x + third_difference.y * third_difference.y)
+	difference_length := math.sqrt(
+		third_difference.x * third_difference.x + third_difference.y * third_difference.y,
+	)
 	error_bound := difference_length * (math.SQRT_THREE / 36)
 	pieces_needed := int(math.ceil(math.cbrt(error_bound / CUBIC_TOLERANCE)))
 	piece_count := clamp(pieces_needed, 1, MAX_CUBIC_SPLIT)

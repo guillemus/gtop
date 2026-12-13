@@ -294,7 +294,11 @@ rows_place_from :: proc(state: ^Rows_State, pad: Pad, view, gap: f64) -> (anchor
 // wheel, glides, keys, a focus reveal) come exact in moved, as the f32 offset rounds far down a
 // long list; an offset set outright (scroll_to, the thumb) is taken as it is.
 @(private)
-rows_follow_scroll :: proc(state: ^Rows_State, scroll_state: ^Scroll_State, pad_top, view, gap: f64) -> bool {
+rows_follow_scroll :: proc(
+	state: ^Rows_State,
+	scroll_state: ^Scroll_State,
+	pad_top, view, gap: f64,
+) -> bool {
 	offset := scroll_state.offset.y
 	moved := f64(scroll_state.moved)
 	jumped := scroll_state.jumped || (moved == 0 && offset != state.wrote)
@@ -412,7 +416,14 @@ rows_plan :: proc(state: ^Rows_State, pad: Pad, view, gap: f64, all: bool) {
 }
 
 @(private)
-rows_end :: proc(ui: ^UI, count: int, options: Rows, loc: runtime.Source_Code_Location, list: Rows_List, ok: bool) {
+rows_end :: proc(
+	ui: ^UI,
+	count: int,
+	options: Rows,
+	loc: runtime.Source_Code_Location,
+	list: Rows_List,
+	ok: bool,
+) {
 	if !ok do return
 
 	state := list.state
@@ -434,7 +445,15 @@ rows_end :: proc(ui: ^UI, count: int, options: Rows, loc: runtime.Source_Code_Lo
 // Build only rows in it: anything else stacks over row 0 and doesn't scroll.
 // When dui needs every row (copy all, Tab order), it builds them all up to 4096; above, only those near the view.
 @(require_results, deferred_in_out = rows_end)
-rows :: proc(ui: ^UI, count: int, options: Rows = {}, loc := #caller_location) -> (list: Rows_List, ok: bool) {
+rows :: proc(
+	ui: ^UI,
+	count: int,
+	options: Rows = {},
+	loc := #caller_location,
+) -> (
+	list: Rows_List,
+	ok: bool,
+) {
 	id := make_id(ui, loc, options.key)
 	state, fresh := get_state(ui, sub_id(id, ROWS_TAG), Rows_State, rows_state_destroy)
 	if fresh {
@@ -469,6 +488,7 @@ rows :: proc(ui: ^UI, count: int, options: Rows = {}, loc := #caller_location) -
 		options.gutter,
 	)
 	ui.nodes[node_idx].flags += {.Rows}
+	ui.cull_stack[len(ui.cull_stack) - 1].in_rows = true
 	scroll_state := scroll_state(ui, id)
 	state.id = id
 
@@ -489,7 +509,13 @@ rows :: proc(ui: ^UI, count: int, options: Rows = {}, loc := #caller_location) -
 		view = f64(ui.size.y)
 		if previous, seen := prev_get(ui, id); seen do view = f64(previous.rect.h)
 	}
-	moved := rows_follow_scroll(state, scroll_state, f64(options.padding.top), view, f64(options.gap))
+	moved := rows_follow_scroll(
+		state,
+		scroll_state,
+		f64(options.padding.top),
+		view,
+		f64(options.gap),
+	)
 	if options.follow && state.at_end && !moved do state.mode = .End
 	if ui.saved.on do rows_restore(ui, state, id)
 	if state.reveal_set {
@@ -518,7 +544,10 @@ rows :: proc(ui: ^UI, count: int, options: Rows = {}, loc := #caller_location) -
 rows_close_row :: proc(ui: ^UI, state: ^Rows_State) {
 	if state.open < 0 do return
 
-	assert(ui.stack[len(ui.stack) - 1] == state.open, "dui: a row of rows was left with a node open")
+	assert(
+		ui.stack[len(ui.stack) - 1] == state.open,
+		"dui: a row of rows was left with a node open",
+	)
 	leave(ui)
 	state.open = -1
 }
@@ -545,7 +574,7 @@ rows_next :: proc(ui: ^UI, list: ^Rows_List) -> (row: int, ok: bool) {
 	}
 
 	row_idx := enter_node(ui, rows_row_id(list.id, row), {width = grow(), role = state.row_role})
-	a11y_place := &ui.nodes[row_idx].a11y.place
+	a11y_place := &node_a11y_mut(ui, &ui.nodes[row_idx]).place
 	a11y_place.pos = i32(row + 1)
 	a11y_place.set_size = i32(list.count)
 	append(&state.built, Row_Built{row, row_idx})
@@ -578,9 +607,9 @@ rows_place :: proc(ui: ^UI, node_idx: i32) -> bool {
 	state := peek_state(ui, sub_id(node.id, ROWS_TAG), Rows_State)
 	if state == nil do return false
 
-	pad := node.box.padding
+	pad := node.pad
 	view := f64(node.h)
-	gap := f64(node.box.gap)
+	gap := f64(node.gap)
 	heights := &state.heights
 	content_x := node.x + pad.left
 
@@ -608,14 +637,18 @@ rows_place :: proc(ui: ^UI, node_idx: i32) -> bool {
 		for at in anchor_at + 1 ..< len(built) {
 			step := heights_of(heights, built[at - 1].index) + gap
 			if built[at].index != built[at - 1].index + 1 {
-				step = heights_top(heights, built[at].index, gap) - heights_top(heights, built[at - 1].index, gap)
+				step =
+					heights_top(heights, built[at].index, gap) -
+					heights_top(heights, built[at - 1].index, gap)
 			}
 			ys[at] = ys[at - 1] + step
 		}
 		for at := anchor_at - 1; at >= 0; at -= 1 {
 			step := heights_of(heights, built[at].index) + gap
 			if built[at].index != built[at + 1].index - 1 {
-				step = heights_top(heights, built[at + 1].index, gap) - heights_top(heights, built[at].index, gap)
+				step =
+					heights_top(heights, built[at + 1].index, gap) -
+					heights_top(heights, built[at].index, gap)
 			}
 			ys[at] = ys[at + 1] - step
 		}
@@ -687,15 +720,29 @@ rows_place :: proc(ui: ^UI, node_idx: i32) -> bool {
 			child.x = content_x
 			child.y = node.y + f32(ys[built_at])
 			built_at += 1
-		} else if child.box.position == .Absolute {
-			child.x = node.x + child.box.anchor.x * node.w - child.box.pivot.x * child.w + child.box.offset.x
-			child.y = node.y + child.box.anchor.y * node.h - child.box.pivot.y * child.h + child.box.offset.y
+		} else if child.position == .Absolute {
+			cex := node_extra(ui, child)
+			if cex != nil {
+				child.x =
+					node.x +
+					cex.anchor.x * node.w -
+					cex.pivot.x * child.w +
+					cex.offset.x
+				child.y =
+					node.y +
+					cex.anchor.y * node.h -
+					cex.pivot.y * child.h +
+					cex.offset.y
+			} else {
+				child.x = node.x
+				child.y = node.y
+			}
 		} else {
 			// What else the app built in the list, as a note that it is empty, stacks at its top.
 			child.x = content_x
 			child.y = extra_y
-			extra_y += child.h + node.box.gap
-			content = max(content, f64(extra_y - node.y - node.box.gap + pad.bottom))
+			extra_y += child.h + node.gap
+			content = max(content, f64(extra_y - node.y - node.gap + pad.bottom))
 		}
 		move_child(ui, node, child)
 		place(ui, child_idx)
@@ -704,8 +751,9 @@ rows_place :: proc(ui: ^UI, node_idx: i32) -> bool {
 	scroll_state := scroll_state(ui, node.id)
 	state.content = content
 	state.view = node.h
-	node.content_w = node.w
-	node.content_h = f32(content)
+	nex := node_extra_mut(ui, node)
+	nex.content_w = node.w
+	nex.content_h = f32(content)
 	if scroll_state != nil {
 		scroll_state.content = {node.w, f32(content)}
 		scroll_state.view = {node.w, node.h}
@@ -723,7 +771,8 @@ rows_place :: proc(ui: ^UI, node_idx: i32) -> bool {
 		clamp_pending(scroll_state)
 		state.wrote = scroll_state.offset.y
 	}
-	node.scroll = {0, f32(state.pos)}
+	nex.scroll = {0, f32(state.pos)}
+	node.bits += {.Has_Scroll}
 	return true
 }
 

@@ -11,7 +11,7 @@ mise run app:install  # build gtop.app and install it in /Applications
 mise tasks            # everything else
 ```
 
-`libs/dui` is a copy of the dui checkout. `mise run libs:sync` updates it and builds `libdui.a`, which isn't in git: run it once after cloning. `mise run icon` recompiles the app icon after changing `assets/gtop.icon` (needs Xcode).
+`libs/dui` is a copy of the dui checkout. `mise run libs:sync` updates it and builds its static libraries, which aren't in git: run it once after cloning. `mise run icon` recompiles the app icon after changing `assets/gtop.icon` (needs Xcode).
 
 ## Files
 

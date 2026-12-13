@@ -55,15 +55,14 @@ gpu_box :: proc(
 
 	slots := make([]rawptr, 2, ui.temp)
 	slots[0], slots[1] = rawptr(prepare), data
-	ui.nodes[node_idx].draw = gpu_box_draw
-	ui.nodes[node_idx].draw_data = &slots[0]
+	node_set_draw(ui, node_idx, gpu_box_draw, &slots[0])
 	ui.last_id = id
 	ui.last_node = node_idx
 }
 
 @(private)
 gpu_box_draw :: proc(ui: ^UI, node: ^Node) {
-	slots := ([^]rawptr)(node.draw_data)
+	slots := ([^]rawptr)(ui.node_extras[node.extra_idx].draw_data)
 	gpu_command(ui, node.id, {node.x, node.y, node.w, node.h}, slots[0], slots[1])
 }
 
@@ -77,6 +76,7 @@ gpu_command :: proc(ui: ^UI, id: Id, rect: Rect, prepare, data: rawptr) {
 		id       = id,
 		opacity  = ui_alpha(ui),
 	}
+	ui.has_gpu_region = true
 	append(&ui.commands, command)
 }
 
@@ -112,7 +112,7 @@ gpu_regions_prepare :: proc(renderer: ^Renderer, commands: []Command) {
 	renderer.gpu_again = false
 	if renderer.device == nil do return
 
-	for command in commands {
+	for &command in commands {
 		if command.kind != .Gpu || command.callback == nil do continue
 
 		rect := gpu_region_rect(renderer, command)
@@ -168,7 +168,16 @@ gpu_region_draw :: proc(renderer: ^Renderer, command: Command) {
 	if slot == nil || slot.texture == 0 do return
 
 	rect := gpu_region_rect(renderer, command)
-	push_texture(renderer, slot.texture, rect, {0, 0, 1, 1}, 0, command.opacity, renderer.clip)
+	// A region is often the size of the window: the instance shader would cost a lot more. A copy
+	// knows no transforms, so only Metal outside them.
+	if ODIN_OS == .Darwin && len(renderer.frames) == 0 {
+		if command.opacity > 0 {
+			at := [4]f32{rect.x, rect.y, rect.w, rect.h}
+			batch_copy(&renderer.batch, slot.texture, at, renderer.clip, command.opacity)
+		}
+	} else {
+		push_texture(renderer, slot.texture, rect, {0, 0, 1, 1}, 0, command.opacity, renderer.clip)
+	}
 }
 
 // After the frame: textures of regions that were not painted go.

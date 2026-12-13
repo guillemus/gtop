@@ -64,7 +64,12 @@ script_layout :: proc(host: ^Sdl_Host, command, arg: string) -> bool {
 		if !ok do return true
 
 		b_bottom := b.y + b.h
-		report(host, a.y >= b_bottom - 0.5, step, fmt.tprintf("top %.1f, bottom of b %.1f", a.y, b_bottom))
+		report(
+			host,
+			a.y >= b_bottom - 0.5,
+			step,
+			fmt.tprintf("top %.1f, bottom of b %.1f", a.y, b_bottom),
+		)
 	case "expect-near":
 		check_near(host, step, parts)
 	case "expect-at":
@@ -124,7 +129,9 @@ layout_find_index :: proc(host: ^Sdl_Host, spec: string) -> int {
 			if need_drawn && (node.rect.w <= 0 || node.rect.h <= 0) {
 				continue
 			}
-			if want_role != "" && role_name(node) != want_role && role_name(node.role) != want_role {
+			if want_role != "" &&
+			   role_name(node) != want_role &&
+			   role_name(node.role) != want_role {
 				continue
 			}
 
@@ -244,7 +251,8 @@ check_offset :: proc(host: ^Sdl_Host, step: string, parts: []string) {
 	}
 
 	scroll_node := &host.ui.nodes[scroller_idx]
-	offset := scroll_node.scroll
+	offset: Vec2
+	if ex := node_extra(&host.ui, scroll_node); ex != nil do offset = ex.scroll
 	if scroll_state := scroll_state(&host.ui, scroll_node.id); scroll_state != nil {
 		offset = scroll_state.offset
 	}
@@ -256,8 +264,9 @@ field_draw_of :: proc(host: ^Sdl_Host, id: Id) -> (^Field_Draw, Rect, bool) {
 	text_id := sub_id(id, FIELD_TEXT_TAG)
 	for &node in host.ui.nodes {
 		is_field_node := node.id == id || node.id == text_id
-		if is_field_node && node.draw == field_draw && node.draw_data != nil {
-			return (^Field_Draw)(node.draw_data), node_rect(&node), true
+		ex := node_extra(&host.ui, &node)
+		if is_field_node && ex != nil && ex.draw == field_draw && ex.draw_data != nil {
+			return (^Field_Draw)(ex.draw_data), node_rect(&node), true
 		}
 	}
 
@@ -488,8 +497,10 @@ check_pos :: proc(host: ^Sdl_Host, step: string, parts: []string) {
 	case "near":
 		pass = rect_gap(subject, anchor) <= NEAR_PX
 	case "inside":
-		inside_x := subject.x >= anchor.x - 0.5 && subject.x + subject.w <= anchor.x + anchor.w + 0.5
-		inside_y := subject.y >= anchor.y - 0.5 && subject.y + subject.h <= anchor.y + anchor.h + 0.5
+		inside_x :=
+			subject.x >= anchor.x - 0.5 && subject.x + subject.w <= anchor.x + anchor.w + 0.5
+		inside_y :=
+			subject.y >= anchor.y - 0.5 && subject.y + subject.h <= anchor.y + anchor.h + 0.5
 		pass = inside_x && inside_y
 	case "same-width":
 		pass = abs(subject.w - anchor.w) <= 1
@@ -555,7 +566,12 @@ check_clear :: proc(host: ^Sdl_Host, step: string, parts: []string) {
 	}
 
 	overlap := rect_intersect(a.rect, b.rect)
-	report(host, !overlaps(a.rect, b.rect), step, fmt.tprintf("overlap %.1fx%.1f", overlap.w, overlap.h))
+	report(
+		host,
+		!overlaps(a.rect, b.rect),
+		step,
+		fmt.tprintf("overlap %.1fx%.1f", overlap.w, overlap.h),
+	)
 }
 
 check_near :: proc(host: ^Sdl_Host, step: string, parts: []string) {
@@ -721,19 +737,20 @@ check_align :: proc(host: ^Sdl_Host, step: string, parts: []string) {
 
 	nodes := host.ui.nodes[:]
 	text_node := &nodes[node_idx]
-	if text_node.layout == nil {
+	nt := node_text(&host.ui, text_node)
+	if nt == nil || nt.layout == nil {
 		report(host, false, step, "no plain text layout")
 		return
 	}
 
-	padding := text_node.box.padding
+	padding := text_node.pad
 	box_left := text_node.x + padding.left
 	box_right := text_node.x + text_node.w - padding.right
 
 	lines_left := true
 	lines_right := true
 	line_count := 0
-	for line in text_node.layout.lines {
+	for line in nt.layout.lines {
 		if line.end <= line.start do continue
 
 		line_count += 1
@@ -751,8 +768,8 @@ check_align :: proc(host: ^Sdl_Host, step: string, parts: []string) {
 	// A box shrunk to its text touches both edges, so the parent's content edge decides.
 	if lines_left && lines_right && text_node.parent >= 0 {
 		parent := &nodes[text_node.parent]
-		parent_left := parent.x + parent.box.padding.left
-		parent_right := parent.x + parent.w - parent.box.padding.right
+		parent_left := parent.x + parent.pad.left
+		parent_right := parent.x + parent.w - parent.pad.right
 		lines_left = abs(box_left - parent_left) <= 0.5
 		lines_right = abs(box_right - parent_right) <= 0.5
 	}

@@ -103,11 +103,14 @@ paint_drag_preview :: proc(ui: ^UI) {
 
 		command.rect.x += offset.x
 		command.rect.y += offset.y
-		command.a += offset
-		command.b += offset
 		command.color.a = u8(f32(command.color.a) * fade)
-		command.border.a = u8(f32(command.border.a) * fade)
-		if command.kind == .Image {
+		#partial switch command.kind {
+		case .Rect:
+			command.border.a = u8(f32(command.border.a) * fade)
+		case .Line:
+			command.a += offset
+			command.b += offset
+		case .Image:
 			command.opacity *= fade
 		}
 		append(&ui.commands, command)
@@ -149,7 +152,12 @@ Drag_Preview :: struct {
 }
 
 @(private)
-drag_preview_end :: proc(ui: ^UI, options: Drag_Preview, loc: runtime.Source_Code_Location, ok: bool) {
+drag_preview_end :: proc(
+	ui: ^UI,
+	options: Drag_Preview,
+	loc: runtime.Source_Code_Location,
+	ok: bool,
+) {
 	if !ok do return
 
 	leave(ui)
@@ -213,8 +221,8 @@ drag_source :: proc(ui: ^UI, payload: $T, threshold: f32 = 4) -> bool {
 			node.flags += {.Drag_Only}
 		}
 		node.flags += {.Clickable, .Hit}
-		if node.box.cursor == .Default {
-			node.box.cursor = .Grab
+		if node.cursor == .Default {
+			node.cursor = .Grab
 		}
 	}
 
@@ -276,7 +284,8 @@ drag_handle_inside :: proc(ui: ^UI, id: Id) -> bool {
 	}
 
 	previous, ok := prev_get(ui, ui.active)
-	if !ok || previous.flags & {.Text_Input, .Selectable, .Hidden_A11y, .Scroll_X, .Scroll_Y} != {} {
+	if !ok ||
+	   previous.flags & {.Text_Input, .Selectable, .Hidden_A11y, .Scroll_X, .Scroll_Y} != {} {
 		return false
 	}
 
@@ -288,7 +297,7 @@ drag_handle_inside :: proc(ui: ^UI, id: Id) -> bool {
 		node := &ui.nodes[node_idx]
 		if node.id != ui.active do continue
 
-		#partial switch node.a11y.role {
+		#partial switch node_role(ui, node) {
 		case .Button, .Checkbox, .Switch, .Radio, .Link, .None:
 			return true
 		}
@@ -319,7 +328,13 @@ drag_over :: proc(ui: ^UI, id: Id, $T: typeid) -> bool {
 	if ok && .Disabled in previous.flags {
 		return false
 	}
-	return drag.active && drag.type == T && pointer_over(ui, id) && drag.source != id && !inner_target_took(ui, id)
+	return(
+		drag.active &&
+		drag.type == T &&
+		pointer_over(ui, id) &&
+		drag.source != id &&
+		!inner_target_took(ui, id) \
+	)
 }
 
 @(private)
@@ -350,7 +365,8 @@ drop_target :: proc(ui: ^UI, $T: typeid) -> (T, bool) {
 	id := ui.last_id
 	mark_drop_hit(ui, id)
 	drag := &ui.drag
-	last_node_valid := ui.last_node >= 0 && int(ui.last_node) < len(ui.nodes) && ui.nodes[ui.last_node].id == id
+	last_node_valid :=
+		ui.last_node >= 0 && int(ui.last_node) < len(ui.nodes) && ui.nodes[ui.last_node].id == id
 	if !drag.active || drag.type != T || id == 0 || drag.source == id {
 		return {}, false
 	}
@@ -504,7 +520,7 @@ reorder_end :: proc(
 	}
 	preview := drag_preview_rect(ui)
 
-	laid_out_2d := list.box.wrap || .Grid in list.flags
+	laid_out_2d := .Wrap in list.bits || .Grid in list.flags
 
 	insert := 0
 	if state.options.cancel_outside && !rect_contains(list_rect.rect, pointer_pos(ui)) {
@@ -513,7 +529,7 @@ reorder_end :: proc(
 		insert = reorder_insert_2d(ui, state, dragged, payload.index, list_rect.rect)
 	} else {
 		axis := 1
-		if list.box.dir == .Row do axis = 0
+		if list.dir == .Row do axis = 0
 
 		drag.lock[1 - axis] = !state.options.free
 		pointer := pointer_pos(ui)[axis]
@@ -577,14 +593,21 @@ reorder_end :: proc(
 @(private)
 reorder_in_group :: proc(state: ^Reorder_State, k, dragged: int) -> bool {
 	selection := state.options.selection
-	if selection == nil || len(selection.keys) < 2 || !selection_has(selection, state.items[dragged].key) {
+	if selection == nil ||
+	   len(selection.keys) < 2 ||
+	   !selection_has(selection, state.items[dragged].key) {
 		return false
 	}
 	return k < 0 || selection_has(selection, state.items[k].key)
 }
 
 @(private)
-reorder_drop_group :: proc(ui: ^UI, state: ^Reorder_State, result: ^Reorder, dragged, insert: int) {
+reorder_drop_group :: proc(
+	ui: ^UI,
+	state: ^Reorder_State,
+	result: ^Reorder,
+	dragged, insert: int,
+) {
 	selection := state.options.selection
 	order := make([dynamic]int, 0, len(state.items), ui.temp)
 	group := make([dynamic]int, 0, len(selection.keys), ui.temp)
@@ -753,7 +776,7 @@ reorder_keys :: proc(ui: ^UI, state: ^Reorder_State, result: ^Reorder) {
 	list := &ui.nodes[state.node]
 	back := Key.Up
 	forward := Key.Down
-	if list.box.dir == .Row && !list.box.wrap {
+	if list.dir == .Row && .Wrap not_in list.bits {
 		back = key_mirrored(ui, .Left)
 		forward = key_mirrored(ui, .Right)
 	}
@@ -788,7 +811,12 @@ reorder_keys :: proc(ui: ^UI, state: ^Reorder_State, result: ^Reorder) {
 }
 
 @(private)
-reorder_insert_2d :: proc(ui: ^UI, state: ^Reorder_State, dragged, index: int, list_rect: Rect) -> int {
+reorder_insert_2d :: proc(
+	ui: ^UI,
+	state: ^Reorder_State,
+	dragged, index: int,
+	list_rect: Rect,
+) -> int {
 	count := len(state.items)
 	shown := dragged
 	if state.last_frame + 1 == ui.frame && state.last_index == index {
@@ -841,7 +869,10 @@ reorder_slot_pick :: proc(ui: ^UI, pick: ^Reorder_Pick, id: Id, slot: int) {
 	}
 
 	pointer := pick.pointer
-	nearest := Vec2{clamp(pointer.x, rect.x, rect.x + rect.w), clamp(pointer.y, rect.y, rect.y + rect.h)}
+	nearest := Vec2 {
+		clamp(pointer.x, rect.x, rect.x + rect.w),
+		clamp(pointer.y, rect.y, rect.y + rect.h),
+	}
 	distance := vlen(pointer - nearest)
 	center := vlen(pointer - rect_center(rect))
 	if distance < pick.distance || (distance == pick.distance && center < pick.center) {
@@ -938,7 +969,13 @@ reorder :: proc(
 }
 
 @(private)
-reorder_item_end :: proc(ui: ^UI, index: int, box: Box, loc: runtime.Source_Code_Location, ok: bool) {
+reorder_item_end :: proc(
+	ui: ^UI,
+	index: int,
+	box: Box,
+	loc: runtime.Source_Code_Location,
+	ok: bool,
+) {
 	if !ok do return
 
 	leave(ui)
@@ -972,7 +1009,7 @@ reorder_item :: proc(ui: ^UI, index: int, box: Box = {}, loc := #caller_location
 	}
 	node_idx := enter_node(ui, id, item_box)
 	if selected {
-		ui.nodes[node_idx].a11y.states += {.Selected}
+		node_a11y_mut(ui, &ui.nodes[node_idx]).states += {.Selected}
 	}
 	append(&ui.reorder.items, Reorder_Item{node = node_idx, id = id, index = index, key = key})
 	return true

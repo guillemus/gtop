@@ -1,5 +1,6 @@
 #+build !darwin
 #+build !js
+#+build !windows
 #+private
 package dui
 
@@ -20,7 +21,14 @@ UTF8_TYPE :: "text/plain;charset=utf-8"
 // What SDL itself offers text under, so every X11 and Wayland client finds it.
 TEXT_TYPES := [?]cstring{UTF8_TYPE, "text/plain", "UTF8_STRING", "TEXT", "STRING"}
 
-CLIP_IMAGE_MIMES := [?]string{"image/png", "image/tiff", "image/jpeg", "image/gif", "image/webp", "image/heic"}
+CLIP_IMAGE_MIMES := [?]string {
+	"image/png",
+	"image/tiff",
+	"image/jpeg",
+	"image/gif",
+	"image/webp",
+	"image/heic",
+}
 
 // One write to the clipboard. SDL asks for its data only when something pastes, and frees it with
 // cleanup when another write replaces it.
@@ -92,6 +100,15 @@ clip_read_files :: proc(allocator: mem.Allocator) -> []string {
 	}
 	return files[:]
 }
+
+// SDL reports a new primary selection as a clipboard update; it is not one, so it isn't counted.
+clip_write_primary :: proc(text: string) {
+	clip_primary_writing = true
+	_ = sdl.SetPrimarySelectionText(strings.clone_to_cstring(text, context.temp_allocator))
+	clip_primary_writing = false
+}
+
+clip_primary_writing: bool
 
 // SDL has no change count; its clipboard events count the changes instead.
 clip_count :: proc() -> int {
@@ -240,7 +257,13 @@ clip_offer_mime :: proc(offer: ^Clip_Offer, mime: string) {
 
 @(private = "file")
 clip_offer_set :: proc(offer: ^Clip_Offer) {
-	if !sdl.SetClipboardData(clip_provide, clip_cleanup, offer, raw_data(offer.types), uint(len(offer.types))) {
+	if !sdl.SetClipboardData(
+		clip_provide,
+		clip_cleanup,
+		offer,
+		raw_data(offer.types),
+		uint(len(offer.types)),
+	) {
 		clip_cleanup(offer)
 	}
 }
@@ -289,7 +312,7 @@ clip_cleanup :: proc "c" (userdata: rawptr) {
 
 @(private = "file")
 clip_watch_event :: proc "c" (userdata: rawptr, event: ^sdl.Event) -> bool {
-	if event.type == .CLIPBOARD_UPDATE do clip_changes += 1
+	if event.type == .CLIPBOARD_UPDATE && !clip_primary_writing do clip_changes += 1
 	return true
 }
 

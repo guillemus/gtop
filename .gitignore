@@ -2,4 +2,4 @@ build/
 tmp/
 .DS_Store
 # Built by `mise run libs:sync`
-libs/dui/libdui.a
+libs/dui/*.a

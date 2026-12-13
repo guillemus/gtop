@@ -235,7 +235,7 @@ list_nav :: proc(ui: ^UI, list: ^List_Ctx, cursor: int) -> Id {
 
 	list_focus_row(ui, list, target, true)
 	list.state.reveal_key = list.keys[target]
-	if list.ids[target] in ui.culled {
+	if is_culled(ui, list.ids[target]) {
 		// the row joins the focus order next frame; hold focus on the list until then
 		set_focus(ui, list.id, true)
 		list.state.cursor = list.ids[target]
@@ -307,7 +307,10 @@ list_row_at :: proc(ui: ^UI, list: ^List_Ctx) -> int {
 
 @(private)
 list_on_scrollbar :: proc(ui: ^UI, list_id: Id) -> bool {
-	return pointer_over(ui, sub_id(list_id, SCROLLBAR_TAG)) || pointer_over(ui, sub_id(list_id, SCROLLBAR_TAG + 0x100))
+	return(
+		pointer_over(ui, sub_id(list_id, SCROLLBAR_TAG)) ||
+		pointer_over(ui, sub_id(list_id, SCROLLBAR_TAG + 0x100)) \
+	)
 }
 
 @(private)

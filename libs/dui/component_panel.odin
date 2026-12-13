@@ -24,7 +24,12 @@ PANEL_TITLE_H :: 32
 PANEL_WIDTH :: 240
 
 @(private)
-floating_panel_end :: proc(ui: ^UI, options: Floating_Panel, loc: runtime.Source_Code_Location, ok: bool) {
+floating_panel_end :: proc(
+	ui: ^UI,
+	options: Floating_Panel,
+	loc: runtime.Source_Code_Location,
+	ok: bool,
+) {
 	if !ok do return
 
 	leave(ui)
@@ -60,8 +65,16 @@ floating_panel :: proc(ui: ^UI, options: Floating_Panel, loc := #caller_location
 	if panel_width <= 0 do panel_width = PANEL_WIDTH
 
 	margin: f32 = LAYER_MARGIN
-	panel_state.pos.x = clamp(panel_state.pos.x, margin, max(margin, ui.size.x - margin - panel_width))
-	panel_state.pos.y = clamp(panel_state.pos.y, margin, max(margin, ui.size.y - margin - PANEL_TITLE_H))
+	panel_state.pos.x = clamp(
+		panel_state.pos.x,
+		margin,
+		max(margin, ui.size.x - margin - panel_width),
+	)
+	panel_state.pos.y = clamp(
+		panel_state.pos.y,
+		margin,
+		max(margin, ui.size.y - margin - PANEL_TITLE_H),
+	)
 
 	width := options.width
 	if width == {} do width = fixed(PANEL_WIDTH)
@@ -107,8 +120,8 @@ floating_panel :: proc(ui: ^UI, options: Floating_Panel, loc := #caller_location
 	heading_id := sub_id(id, 2)
 	heading_idx := add_node(ui, heading_id, .Text, {text = {weight = .Bold}, role = .Heading})
 	set_text(ui, heading_idx, options.title)
-	ui.nodes[heading_idx].a11y.place.level = 2
-	ui.nodes[heading_idx].wrap = false
+	node_a11y_mut(ui, &ui.nodes[heading_idx]).place.level = 2
+	ui.nodes[heading_idx].bits -= {.Wrap}
 	leave(ui)
 
 	enter_node(ui, sub_id(id, 3), {width = grow(), padding = all(12), gap = 8})

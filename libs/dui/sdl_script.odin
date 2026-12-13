@@ -16,32 +16,34 @@ Pending :: struct {
 }
 
 Script :: struct {
-	active:       bool,
-	steps:        [dynamic]string,
-	at:           int,
-	queue:        [dynamic]Pending,
-	wait_until:   f64,
-	pick_until:   f64,
-	idle:         bool,
-	idle_until:   f64,
-	fails:        int,
-	passes:       int,
-	pending_shot: string,
-	size:         [2]i32,
-	keep:         [dynamic]cstring,
-	pos:          [2]f32,
-	reset_mods:   bool,
-	native_open:  string,
-	activates:    bool,
-	insert_at:    int,
-	real_until:   u64,
+	active:        bool,
+	steps:         [dynamic]string,
+	at:            int,
+	queue:         [dynamic]Pending,
+	wait_until:    f64,
+	pick_until:    f64,
+	idle:          bool,
+	idle_until:    f64,
+	// SDL ticks until which an idle past its limit still waits for glyphs and images being drawn.
+	drawing_until: u64,
+	fails:         int,
+	passes:        int,
+	pending_shot:  string,
+	size:          [2]i32,
+	keep:          [dynamic]cstring,
+	pos:           [2]f32,
+	reset_mods:    bool,
+	native_open:   string,
+	activates:     bool,
+	insert_at:     int,
+	real_until:    u64,
 	// Before this (SDL ticks) the virtual clock doesn't skip: a step waits on the OS.
-	hold_until:   u64,
-	record:       Record,
+	hold_until:    u64,
+	record:        Record,
 	// The steps ran out and Script_Hooks.done was called; script_run adds more.
-	ended:        bool,
-	fails_seen:   int,
-	aimed:        bool,
+	ended:         bool,
+	fails_seen:    int,
+	aimed:         bool,
 }
 
 STEP_GAP :: 0.03
@@ -49,6 +51,7 @@ TYPE_GAP :: 0.01
 DRAG_STEPS :: 10
 DRAG_STEP_GAP :: 0.02
 IDLE_SECONDS :: 3
+IDLE_DRAWING_SECONDS :: 20
 RESIZE_SETTLE_SECONDS :: 0.1
 SWEEP_HZ :: 120
 SCROLLBAR_INSET :: 6
@@ -69,11 +72,12 @@ Script_Args :: struct {
 	show:       bool,
 	hz:         f64,
 	virtual:    bool,
+	no_gpu:     bool,
 }
 
 script_args: Script_Args
 
-script_load :: proc(script: ^Script) {
+script_parse_args :: proc() {
 	for arg in os.args[1:] {
 		name, _, value := strings.partition(arg, "=")
 		switch name {
@@ -85,6 +89,8 @@ script_load :: proc(script: ^Script) {
 			script_args.pasteboard = value
 		case "--dui-state":
 			script_args.state = value
+		case "--dui-no-gpu":
+			script_args.no_gpu = true
 		case "--dui-show":
 			script_args.show = true
 		case "--dui-hz":
@@ -93,6 +99,35 @@ script_load :: proc(script: ^Script) {
 			script_args.virtual = value == "virtual"
 		}
 	}
+}
+
+// Keep this list shared with tests/behaviours.nu. A new step runs rendered until it
+// has been checked against the native run.
+script_no_gpu_ok :: proc(script: ^Script, config: Config) -> bool {
+	if !script.active ||
+	   script_args.show ||
+	   !script_args.virtual ||
+	   config.own_fonts ||
+	   config.gpu_setup != nil ||
+	   config.on_rendered != nil ||
+	   config.image_source != nil ||
+	   config.draw_host != nil {
+		out_println("FAIL --dui-no-gpu needs a hidden virtual-clock script without GPU callbacks")
+		return false
+	}
+	step_loop: for step in script.steps {
+		command, _, _ := strings.partition(step, ":")
+		allowed := #load("sdl_script_no_gpu.txt", string)
+		for name in strings.fields_iterator(&allowed) {
+			if command == name do continue step_loop
+		}
+		out_println("FAIL step needs a rendered run:", step)
+		return false
+	}
+	return true
+}
+
+script_load :: proc(script: ^Script) {
 	source := script_args.steps
 	if strings.has_prefix(source, "@") {
 		file_bytes, err := os.read_entire_file(source[1:], context.temp_allocator)
@@ -307,8 +342,9 @@ ev_move :: proc(host: ^Sdl_Host, pos: [2]f32) -> sdl.Event {
 	event: sdl.Event
 	event.type = .MOUSE_MOTION
 	event.motion.windowID = sdl.GetWindowID(host.window)
-	event.motion.x = pos.x
-	event.motion.y = pos.y
+	at := pos * window_units(host.window)
+	event.motion.x = at.x
+	event.motion.y = at.y
 	return event
 }
 
@@ -323,13 +359,19 @@ ev_button :: proc(host: ^Sdl_Host, pos: [2]f32, button: u8, down: bool) -> sdl.E
 	event.button.button = button
 	event.button.down = down
 	event.button.clicks = 1
-	event.button.x = pos.x
-	event.button.y = pos.y
+	at := pos * window_units(host.window)
+	event.button.x = at.x
+	event.button.y = at.y
 	return event
 }
 
 @(private)
-ev_key :: proc(host: ^Sdl_Host, keycode: sdl.Keycode, keymod: sdl.Keymod, down: bool) -> sdl.Event {
+ev_key :: proc(
+	host: ^Sdl_Host,
+	keycode: sdl.Keycode,
+	keymod: sdl.Keymod,
+	down: bool,
+) -> sdl.Event {
 	event: sdl.Event
 	event.type = .KEY_UP
 	if down {
@@ -386,7 +428,9 @@ find_label :: proc(nodes: []A11y_Node, spec: string) -> (A11y_Node, bool) {
 	}
 
 	for node in nodes {
-		if strings.has_prefix(node.label, label) && role_matches(node, want_role) && node.rect.w > 0 {
+		if strings.has_prefix(node.label, label) &&
+		   role_matches(node, want_role) &&
+		   node.rect.w > 0 {
 			return node, true
 		}
 	}
@@ -414,14 +458,17 @@ find_behind_modal :: proc(host: ^Sdl_Host, spec: string) -> (A11y_Node, bool) {
 	}
 	modal := ui.nodes[ui.a11y_modal]
 	for &node, node_idx in ui.nodes {
-		if node.a11y.label != label || node.id == 0 do continue
+		a11y_lbl := node_a11y_label(ui, &node)
+		if a11y_lbl != label || node.id == 0 do continue
 		if i32(node_idx) >= ui.a11y_modal && i32(node_idx) <= modal.end do continue
 
-		clipped_rect := rect_intersect(node_rect(&node), node.clip_rect)
+		clip := ui.full_clip
+		if prev, ok := prev_get(ui, node.id); ok do clip = prev.clip
+		clipped_rect := rect_intersect(node_rect(&node), clip)
 		behind := A11y_Node {
 			id    = node.id,
-			role  = node.a11y.role,
-			label = node.a11y.label,
+			role  = node_role(ui, &node),
+			label = a11y_lbl,
 			rect  = clipped_rect,
 		}
 		return behind, true
@@ -434,14 +481,19 @@ target :: proc(host: ^Sdl_Host, spec: string) -> ([2]f32, bool) {
 	if strings.has_prefix(spec, "@") {
 		label := spec[1:]
 		edge: u8
-		dx: f32
+		dx, dy: f32
 		if edge_idx := strings.last_index_any(label, "^~"); edge_idx >= 0 {
 			rest := label[edge_idx + 1:]
 			if label[edge_idx] == '^' && len(rest) > 1 && (rest[0] == 'c' || rest[0] == 'a') {
 				return text_offset_point(host, label[:edge_idx], rest[1:], rest[0] == 'a', spec)
 			}
 			edge = label[edge_idx]
-			dx, _ = strconv.parse_f32(label[edge_idx + 1:])
+			offset := label[edge_idx + 1:]
+			if y_idx := strings.index_any(offset[min(1, len(offset)):], "+-"); y_idx >= 0 {
+				dy, _ = strconv.parse_f32(offset[y_idx + 1:])
+				offset = offset[:y_idx + 1]
+			}
+			dx, _ = strconv.parse_f32(offset)
 			label = label[:edge_idx]
 		}
 
@@ -469,9 +521,9 @@ target :: proc(host: ^Sdl_Host, spec: string) -> ([2]f32, bool) {
 		inset := min(rect.h / 2, 9)
 		switch edge {
 		case '^':
-			return {rect.x + 3 + dx, rect.y + inset}, true
+			return {rect.x + 3 + dx, rect.y + inset + dy}, true
 		case '~':
-			return {rect.x + rect.w - 3 + dx, rect.y + rect.h - inset}, true
+			return {rect.x + rect.w - 3 + dx, rect.y + rect.h - inset + dy}, true
 		}
 		return {rect.x + rect.w / 2, rect.y + rect.h / 2}, true
 	}
@@ -501,7 +553,11 @@ parse_key :: proc(spec: string, platform := Platform.Mac) -> (sdl.Keycode, sdl.K
 				keymod += {.LCTRL}
 			}
 		case "word":
-			keymod += {.LALT}
+			if platform == .Mac {
+				keymod += {.LALT}
+			} else {
+				keymod += {.LCTRL}
+			}
 		case "shift":
 			keymod += {.LSHIFT}
 		case "alt", "opt":
@@ -521,11 +577,22 @@ parse_key :: proc(spec: string, platform := Platform.Mac) -> (sdl.Keycode, sdl.K
 		case "insert":
 			keycode = sdl.K_INSERT
 		case "top", "bottom":
-			keycode = sdl.K_DOWN
-			if part == "top" {
-				keycode = sdl.K_UP
+			if platform == .Mac {
+				keycode = part == "top" ? sdl.K_UP : sdl.K_DOWN
+				keymod += {.LGUI}
+			} else {
+				keycode = part == "top" ? sdl.K_HOME : sdl.K_END
+				keymod += {.LCTRL}
 			}
-			keymod += {.LGUI}
+		case "line-start", "line-end":
+			if platform == .Mac {
+				keycode = part == "line-start" ? sdl.K_LEFT : sdl.K_RIGHT
+				keymod += {.LGUI}
+			} else {
+				keycode = part == "line-start" ? sdl.K_HOME : sdl.K_END
+			}
+		case "rename":
+			keycode = platform == .Mac ? sdl.K_RETURN : sdl.K_F2
 		case "space":
 			keycode = sdl.K_SPACE
 		case "left":
@@ -654,7 +721,16 @@ script_step :: proc(host: ^Sdl_Host) {
 
 	if script.idle {
 		if script_busy(host) && current < script.idle_until do return
+		// A slow machine draws text over many frames; a shot then would miss some.
+		if host.win.gpu.partial {
+			ticks := sdl.GetTicksNS()
+			if script.drawing_until == 0 {
+				script.drawing_until = ticks + u64(IDLE_DRAWING_SECONDS * NS_PER_SECOND)
+			}
+			if ticks < script.drawing_until do return
+		}
 
+		script.drawing_until = 0
 		script.idle = false
 	}
 
@@ -783,10 +859,12 @@ script_step :: proc(host: ^Sdl_Host) {
 		event: sdl.Event
 		event.type = .MOUSE_WHEEL
 		event.wheel.windowID = sdl.GetWindowID(host.window)
-		event.wheel.x = -delta_x / WHEEL_STEP
-		event.wheel.y = delta_y / WHEEL_STEP
-		event.wheel.mouse_x = pos.x
-		event.wheel.mouse_y = pos.y
+		notches := wheel_notches(host, {delta_x, delta_y})
+		event.wheel.x = notches.x
+		event.wheel.y = notches.y
+		at := pos * window_units(host.window)
+		event.wheel.mouse_x = at.x
+		event.wheel.mouse_y = at.y
 		push_at(host, event, STEP_GAP)
 
 	case "zoom":
@@ -829,6 +907,9 @@ script_step :: proc(host: ^Sdl_Host) {
 		}
 		push_at(host, ev_key(host, keycode, keymod, true), TYPE_GAP)
 		push_at(host, ev_key(host, keycode, keymod, false), TYPE_GAP)
+		ups := make([dynamic]sdl.Event, context.temp_allocator)
+		mods_up(host, keymod, &ups)
+		for up in ups do push_at(host, up, 0)
 
 	case "wait":
 		ms, _ := strconv.parse_int(arg)
@@ -894,7 +975,8 @@ script_step :: proc(host: ^Sdl_Host) {
 		if len(parts) == 2 {
 			width, _ := strconv.parse_int(parts[0])
 			height, _ := strconv.parse_int(parts[1])
-			_ = sdl.SetWindowSize(host.window, i32(width), i32(height))
+			size := to_units({i32(width), i32(height)}, window_units(host.window))
+			_ = sdl.SetWindowSize(host.window, size.x, size.y)
 			script_settle(host, RESIZE_SETTLE_SECONDS)
 		}
 
@@ -1048,9 +1130,14 @@ push_sweep :: proc(host: ^Sdl_Host, arg: string) {
 	seconds, _ := strconv.parse_f32(parts[1])
 	period, _ := strconv.parse_f32(parts[2])
 
+	// Classic Windows bars have an arrow button at each end of the track.
+	ends: f32 = 12
+	if host.ui.host.platform == .Windows && scrollbars_always(&host.ui) {
+		ends += host.ui.styles.scrollbar.track_width
+	}
 	track_x := area.rect.x + area.rect.w - SCROLLBAR_INSET
-	track_top := area.rect.y + 12
-	track_bottom := area.rect.y + area.rect.h - 12
+	track_top := area.rect.y + ends
+	track_bottom := area.rect.y + area.rect.h - ends
 	track_span := track_bottom - track_top
 
 	start := [2]f32{track_x, track_top}
@@ -1140,9 +1227,11 @@ check_sel :: proc(host: ^Sdl_Host, arg: string) {
 	lo := int(node.sel_start)
 	hi := int(node.sel_end)
 	for &ui_node in host.ui.nodes {
-		if ui_node.id == node.id && ui_node.kind == .Text && !ui_node.selectable {
-			lo = int(ui_node.sel_lo)
-			hi = int(ui_node.sel_hi)
+		if ui_node.id == node.id && ui_node.kind == .Text && .Selectable not_in ui_node.bits {
+			if nt := node_text(&host.ui, &ui_node); nt != nil {
+				lo = int(nt.sel_lo)
+				hi = int(nt.sel_hi)
+			}
 		}
 	}
 	got := fmt.tprintf("%d,%d", lo, hi)
@@ -1216,19 +1305,20 @@ hidden_target :: proc(host: ^Sdl_Host, spec: string) -> (Id, bool) {
 	for &node, node_idx in host.ui.nodes {
 		if node.id == 0 do continue
 
-		name := node.a11y.label
+		name := node_a11y_label(&host.ui, &node)
 		if name == "" {
-			name = node.box.label
+			name = node_box_label(&host.ui, &node)
 		}
-		if name == "" && interactive_node(&node) {
+		if name == "" && interactive_node(&host.ui, &node) {
 			builder := strings.builder_make(context.temp_allocator)
 			collect_text(&host.ui, i32(node_idx), &builder)
 			name = strings.to_string(builder)
 		}
 		if name != label do continue
 
-		role := node.a11y.role
-		is_button_like := node.flags & {.Clickable, .Focusable, .Selectable} == {.Clickable, .Focusable}
+		role := node_role(&host.ui, &node)
+		is_button_like :=
+			node.flags & {.Clickable, .Focusable, .Selectable} == {.Clickable, .Focusable}
 		if role == .None && is_button_like {
 			role = .Button
 		}

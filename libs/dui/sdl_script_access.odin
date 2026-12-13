@@ -181,7 +181,12 @@ script_access :: proc(host: ^Sdl_Host, command, arg: string) -> bool {
 			return true
 		}
 		saved, has := access.ids[name]
-		report(host, has && saved == node.id, step, fmt.tprintf("id %x, saved %x", u64(node.id), u64(saved)))
+		report(
+			host,
+			has && saved == node.id,
+			step,
+			fmt.tprintf("id %x, saved %x", u64(node.id), u64(saved)),
+		)
 	case "tree-mark":
 		access.trees[strings.clone(arg)] = tree_text(host.out.a11y, context.allocator)
 	case "expect-tree":
@@ -366,12 +371,15 @@ state_word :: proc(host: ^Sdl_Host, node: A11y_Node, word: string) -> (on: bool,
 	case "dimmed":
 		alpha: f32 = 1
 		for at := node_idx; at >= 0; at = ui.nodes[at].parent {
-			box := &ui.nodes[at].box
-			if .Disabled in ui.nodes[at].flags && box.disabled_look == {} {
+			n := &ui.nodes[at]
+			if .Disabled in n.flags && .Has_Disabled_Look not_in n.bits {
 				alpha *= 0.5
 			}
-			if box.opacity > 0 && box.opacity < 1 {
-				alpha *= box.opacity
+			if .Has_Opacity in n.bits {
+				opacity := ui.node_extras[n.extra_idx].opacity
+				if opacity > 0 && opacity < 1 {
+					alpha *= opacity
+				}
 			}
 		}
 		return node_idx >= 0 && alpha < 0.99, true
@@ -380,10 +388,12 @@ state_word :: proc(host: ^Sdl_Host, node: A11y_Node, word: string) -> (on: bool,
 
 		for at in node_idx ..= ui.nodes[node_idx].end {
 			sub := &ui.nodes[at]
-			if sub.draw == underline_draw do return true, true
+			if ex := node_extra(ui, sub); ex != nil && ex.draw == underline_draw do return true, true
 
-			for span in sub.spans {
-				if span.underline.a > 0 do return true, true
+			if nt := node_text(ui, sub); nt != nil {
+				for span in nt.spans {
+					if span.underline.a > 0 do return true, true
+				}
 			}
 		}
 		return false, true
@@ -518,7 +528,9 @@ tree_attr :: proc(host: ^Sdl_Host, node: A11y_Node, name: string) -> (string, bo
 
 		return "on", true
 	case "value", "valuenow":
-		if node.role in RANGE_ROLES || node.role == .Scroll_Area || (node.role == .Separator && node.value == "") {
+		if node.role in RANGE_ROLES ||
+		   node.role == .Scroll_Area ||
+		   (node.role == .Separator && node.value == "") {
 			return number_text(node.num), true
 		}
 		return node.value, true
@@ -638,7 +650,8 @@ tree_attr :: proc(host: ^Sdl_Host, node: A11y_Node, name: string) -> (string, bo
 		if node.marked == "" do return "none", true
 
 		start := min(int(node.sel_start), len(node.value))
-		return fmt.tprintf("%d,%d", utf16_count(node.value[:start]), utf16_count(node.marked)), true
+		return fmt.tprintf("%d,%d", utf16_count(node.value[:start]), utf16_count(node.marked)),
+			true
 	case "runs":
 		return fmt.tprint(len(node.runs)), true
 	case "activedescendant":
@@ -872,7 +885,15 @@ check_set :: proc(host: ^Sdl_Host, step, arg: string) {
 tree_text :: proc(nodes: []A11y_Node, allocator := context.temp_allocator) -> string {
 	builder := strings.builder_make(allocator)
 	for node in nodes {
-		fmt.sbprintf(&builder, "%x %d %s %q %q", u64(node.id), node.parent, role_name(node), node.label, node.value)
+		fmt.sbprintf(
+			&builder,
+			"%x %d %s %q %q",
+			u64(node.id),
+			node.parent,
+			role_name(node),
+			node.label,
+			node.value,
+		)
 		for state in A11y_State {
 			if state in node.states && state != .Focused {
 				fmt.sbprintf(&builder, " %s", state_name(state))
@@ -955,11 +976,25 @@ check_ax_notified :: proc(host: ^Sdl_Host, step, arg: string) {
 	}
 
 	targets := ax_targets(name)
-	report(host, slice.contains(targets, node.id), step, fmt.tprintf("%d %s on other nodes", len(targets), name))
+	report(
+		host,
+		slice.contains(targets, node.id),
+		step,
+		fmt.tprintf("%d %s on other nodes", len(targets), name),
+	)
 }
 
 @(private = "file")
-LANDMARKS :: []string{"main", "banner", "contentinfo", "navigation", "complementary", "region", "search", "form"}
+LANDMARKS :: []string {
+	"main",
+	"banner",
+	"contentinfo",
+	"navigation",
+	"complementary",
+	"region",
+	"search",
+	"form",
+}
 
 @(private = "file")
 is_landmark :: proc(node: A11y_Node) -> (string, bool) {
@@ -972,6 +1007,8 @@ is_landmark :: proc(node: A11y_Node) -> (string, bool) {
 @(private = "file")
 needs_name :: proc(host: ^Sdl_Host, node: A11y_Node) -> bool {
 	if interactive_role(node.role) || .Focusable in node.states do return true
+	// ARIA and AppKit give scroll bars no name; one stays clickable while always shown.
+	if node.role == .Scroll_Bar do return false
 
 	node_idx := ui_index(&host.ui, node.id)
 	return node_idx >= 0 && .Clickable in host.ui.nodes[node_idx].flags
@@ -1132,14 +1169,32 @@ tab_reachable :: proc(ui: ^UI, id: Id) -> bool {
 LEGAL :: [Role]A11y_States {
 	.None            = {},
 	.Group           = {.Expanded, .Collapsed, .Disabled, .Selected, .Busy},
-	.Button          = {.Expanded, .Collapsed, .Disabled, .Has_Popup, .Has_Menu, .Checked, .Mixed, .Pressed, .Busy},
+	.Button          = {
+		.Expanded,
+		.Collapsed,
+		.Disabled,
+		.Has_Popup,
+		.Has_Menu,
+		.Checked,
+		.Mixed,
+		.Pressed,
+		.Busy,
+	},
 	.Link            = {.Disabled, .Has_Menu},
 	.Checkbox        = {.Checked, .Mixed, .Disabled, .Read_Only, .Invalid, .Required},
 	.Switch          = {.Checked, .Disabled, .Read_Only},
 	.Radio           = {.Checked, .Disabled, .Read_Only},
 	.Radio_Group     = {.Disabled, .Invalid, .Read_Only},
 	.Slider          = {.Disabled, .Read_Only},
-	.Text_Field      = {.Disabled, .Read_Only, .Invalid, .Required, .Has_Popup, .Expanded, .Collapsed},
+	.Text_Field      = {
+		.Disabled,
+		.Read_Only,
+		.Invalid,
+		.Required,
+		.Has_Popup,
+		.Expanded,
+		.Collapsed,
+	},
 	.Text_Area       = {.Disabled, .Read_Only, .Invalid, .Required, .Multiline},
 	.Password_Field  = {.Disabled, .Read_Only, .Invalid, .Required},
 	.Static_Text     = {.Selected, .Disabled},
@@ -1152,7 +1207,15 @@ LEGAL :: [Role]A11y_States {
 	.Menu_Item       = {.Checked, .Mixed, .Disabled, .Expanded, .Collapsed, .Has_Popup, .Selected},
 	.Listbox         = {.Disabled, .Read_Only, .Invalid, .Multiline, .Multiselectable},
 	.Option          = {.Selected, .Checked, .Disabled},
-	.Combobox        = {.Expanded, .Collapsed, .Disabled, .Read_Only, .Invalid, .Required, .Has_Popup},
+	.Combobox        = {
+		.Expanded,
+		.Collapsed,
+		.Disabled,
+		.Read_Only,
+		.Invalid,
+		.Required,
+		.Has_Popup,
+	},
 	.Dialog          = {.Modal},
 	.Tooltip         = {},
 	.Scroll_Area     = {.Disabled},
@@ -1232,8 +1295,12 @@ check_ax_rule :: proc(host: ^Sdl_Host, step, rule: string) {
 	case "actionable":
 		for node in nodes {
 			node_idx := ui_index(ui, node.id)
-			clickable := node_idx >= 0 && ui.nodes[node_idx].flags & {.Clickable, .Selectable} == {.Clickable}
-			if !(interactive_role(node.role) || clickable) || .Disabled in node.states || !visible(node) {
+			clickable :=
+				node_idx >= 0 &&
+				ui.nodes[node_idx].flags & {.Clickable, .Selectable} == {.Clickable}
+			if !(interactive_role(node.role) || clickable) ||
+			   .Disabled in node.states ||
+			   !visible(node) {
 				continue
 			}
 
@@ -1250,10 +1317,19 @@ check_ax_rule :: proc(host: ^Sdl_Host, step, rule: string) {
 
 			if !visible(node) || (node.rect.w >= 24 && node.rect.h >= 24) do continue
 
+			// A scroll bar's arrows are the system's size; the wheel, keys and track do the same.
+			node_idx := ui_index(ui, node.id)
+			if node_idx >= 0 {
+				parent_idx := ui.nodes[node_idx].parent
+				if parent_idx >= 0 && scrollbar_part(ui.nodes[parent_idx].id, node.id) do continue
+			}
+
 			center := Vec2{node.rect.x + node.rect.w / 2, node.rect.y + node.rect.h / 2}
 			area := Rect{center.x - 12, center.y - 12, 24, 24}
 			for other in nodes {
-				if other.id == node.id || !visible(other) || (!press_action(other) && other.role != .Slider) {
+				if other.id == node.id ||
+				   !visible(other) ||
+				   (!press_action(other) && other.role != .Slider) {
 					continue
 				}
 				if has_ancestor(nodes, other, {node.role}) do continue
@@ -1268,7 +1344,11 @@ check_ax_rule :: proc(host: ^Sdl_Host, step, rule: string) {
 	case "bounds":
 		for node in nodes {
 			rect := node.rect
-			finite := !math.is_nan(rect.x) && !math.is_nan(rect.y) && !math.is_inf(rect.w) && !math.is_inf(rect.h)
+			finite :=
+				!math.is_nan(rect.x) &&
+				!math.is_nan(rect.y) &&
+				!math.is_inf(rect.w) &&
+				!math.is_inf(rect.h)
 			before_window := rect.x < -1 || rect.y < -1
 			past_window := rect.x + rect.w > window.x + 1 || rect.y + rect.h > window.y + 1
 			if !finite || rect.w < 0 || rect.h < 0 {
@@ -1281,7 +1361,9 @@ check_ax_rule :: proc(host: ^Sdl_Host, step, rule: string) {
 		}
 	case "tab-reachable":
 		for node in nodes {
-			if .Focusable in node.states && .Disabled not_in node.states && !tab_reachable(ui, node.id) {
+			if .Focusable in node.states &&
+			   .Disabled not_in node.states &&
+			   !tab_reachable(ui, node.id) {
 				flag(node, "focusable but not reachable by Tab")
 				count += 1
 			}
@@ -1456,7 +1538,8 @@ check_ax_rule :: proc(host: ^Sdl_Host, step, rule: string) {
 			}
 			text = strings.trim_space(text)
 			label := strings.to_lower(node.label, context.temp_allocator)
-			if text != "" && !strings.contains(label, strings.to_lower(text, context.temp_allocator)) {
+			if text != "" &&
+			   !strings.contains(label, strings.to_lower(text, context.temp_allocator)) {
 				flag(node, fmt.tprintf("name does not contain the visible text %q", text))
 				count += 1
 			}
@@ -1516,6 +1599,17 @@ gray_at :: proc(pixels: []u8, width: int, x, y: int) -> f32 {
 // an edge, the bits above the gray level halved.
 @(private = "file")
 capture_edges :: proc(host: ^Sdl_Host, rect: Rect) -> (edges: []u8, w, h: int, ok: bool) {
+	if host.win.gpu.main.texture == 0 && host.out != nil {
+		render(
+			&host.win.gpu,
+			host.out.commands,
+			host.out.clear_color,
+			has_gpu = host.out.has_gpu,
+			direct = false,
+			force_present = true,
+		)
+		defer gpu_end_frame(&host.win.gpu, false)
+	}
 	pixels, frame_w, frame_h, captured := gpu_capture(&host.win.gpu)
 	if !captured do return edges, w, h, ok
 
@@ -1533,8 +1627,12 @@ capture_edges :: proc(host: ^Sdl_Host, rect: Rect) -> (edges: []u8, w, h: int, o
 		for x in 0 ..< w {
 			px := x0 + x
 			py := y0 + y
-			dx := gray_at(pixels, int(frame_w), px + 1, py) - gray_at(pixels, int(frame_w), px - 1, py)
-			dy := gray_at(pixels, int(frame_w), px, py + 1) - gray_at(pixels, int(frame_w), px, py - 1)
+			dx :=
+				gray_at(pixels, int(frame_w), px + 1, py) -
+				gray_at(pixels, int(frame_w), px - 1, py)
+			dy :=
+				gray_at(pixels, int(frame_w), px, py + 1) -
+				gray_at(pixels, int(frame_w), px, py - 1)
 			gray := u8(clamp(gray_at(pixels, int(frame_w), px, py), 0, 255)) >> 1
 			edges[y * w + x] = gray << 1 | u8(abs(dx) + abs(dy) > 40)
 		}
@@ -1604,7 +1702,8 @@ check_state_shape :: proc(host: ^Sdl_Host, step, arg: string) {
 		if node.role == .Radio || node.role == .Tab || node.role == .Option {
 			toggle = 0
 			for other in nodes {
-				is_sibling := other.parent == node.parent && other.role == node.role && other.id != node.id
+				is_sibling :=
+					other.parent == node.parent && other.role == node.role && other.id != node.id
 				if is_sibling && .Disabled not_in other.states {
 					toggle = other.id
 					break
@@ -1662,7 +1761,11 @@ check_state_shape :: proc(host: ^Sdl_Host, step, arg: string) {
 			host,
 			ok,
 			step,
-			fmt.tprintf("%d of %d edge pixels where the state changed differ in grayscale", unmatched, total),
+			fmt.tprintf(
+				"%d of %d edge pixels where the state changed differ in grayscale",
+				unmatched,
+				total,
+			),
 		)
 	}
 }

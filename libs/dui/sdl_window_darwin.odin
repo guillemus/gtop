@@ -48,12 +48,22 @@ native_cursors :: proc() -> (cursors: [Cursor]rawptr) {
 		.Resize_NESW = crosshair,
 	}
 	if move := hidden_cursor("move"); move != nil do cached[.Move] = move
-	if send(bool, class, "respondsToSelector:", objc.sel_registerName("_windowResizeNorthWestSouthEastCursor")) {
+	if send(
+		bool,
+		class,
+		"respondsToSelector:",
+		objc.sel_registerName("_windowResizeNorthWestSouthEastCursor"),
+	) {
 		cached[.Resize_NWSE] = send(rawptr, class, "_windowResizeNorthWestSouthEastCursor")
 	} else if nwse := hidden_cursor("resizenorthwestsoutheast"); nwse != nil {
 		cached[.Resize_NWSE] = nwse
 	}
-	if send(bool, class, "respondsToSelector:", objc.sel_registerName("_windowResizeNorthEastSouthWestCursor")) {
+	if send(
+		bool,
+		class,
+		"respondsToSelector:",
+		objc.sel_registerName("_windowResizeNorthEastSouthWestCursor"),
+	) {
 		cached[.Resize_NESW] = send(rawptr, class, "_windowResizeNorthEastSouthWestCursor")
 	} else if nesw := hidden_cursor("resizenortheastsouthwest"); nesw != nil {
 		cached[.Resize_NESW] = nesw
@@ -131,7 +141,11 @@ native_pointer_hide :: proc(hide: bool) {
 // windows without activating, so parallel tests don't take focus.
 @(private)
 native_app_unhide :: proc() {
-	app := send(^NS.Object, (^NS.Object)(objc.objc_lookUpClass("NSApplication")), "sharedApplication")
+	app := send(
+		^NS.Object,
+		(^NS.Object)(objc.objc_lookUpClass("NSApplication")),
+		"sharedApplication",
+	)
 	if !send(bool, app, "isHidden") do return
 
 	if sdl.GetHintBoolean(sdl.HINT_WINDOW_ACTIVATE_WHEN_SHOWN, true) {
@@ -176,9 +190,20 @@ cursor_rects_install :: proc() {
 
 		native := win.native_cursors[win.cursor]
 		if native == nil do return
-		send(nil, view, "addCursorRect:cursor:", send(NS.Rect, view, "bounds"), (^NS.Object)(native))
+		send(
+			nil,
+			view,
+			"addCursorRect:cursor:",
+			send(NS.Rect, view, "bounds"),
+			(^NS.Object)(native),
+		)
 	}
-	objc.class_replaceMethod(view_class, objc.sel_registerName("resetCursorRects"), objc.IMP(rawptr(reset)), "v16@0:8")
+	objc.class_replaceMethod(
+		view_class,
+		objc.sel_registerName("resetCursorRects"),
+		objc.IMP(rawptr(reset)),
+		"v16@0:8",
+	)
 }
 
 @(private)
@@ -225,6 +250,34 @@ titlebar_hide :: proc(nswindow: ^NS.Object) {
 	}
 	send(nil, nswindow, "setToolbarStyle:", TOOLBAR_STYLE_UNIFIED)
 	send(nil, nswindow, "setTitlebarSeparatorStyle:", TITLEBAR_SEPARATOR_NONE)
+}
+
+// SDL resets the style mask when full screen starts and ends, which drops titlebar_hide's full-size
+// content view, so the title bar is set again once the transition has happened. In full screen the
+// toolbar would still reserve its height above the content, so it is hidden until the window leaves.
+@(private)
+window_titlebar_restyle :: proc(win: ^Window) {
+	FULL_SCREEN :: NS.UInteger(1 << 14)
+	if nswindow := cocoa_window(win.window); nswindow != nil && win.custom_titlebar {
+		toolbar := send(^NS.Object, nswindow, "toolbar")
+		if send(NS.UInteger, nswindow, "styleMask") & FULL_SCREEN != 0 {
+			if toolbar != nil && send(bool, toolbar, "isVisible") {
+				send(nil, toolbar, "setVisible:", NS.BOOL(false))
+				win.toolbar_hidden = true
+			}
+		} else {
+			// Adding the toolbar back moves the frame, which the window must keep.
+			frame := send(NS.Rect, nswindow, "frame")
+			titlebar_hide(nswindow)
+			send(nil, nswindow, "setFrame:display:", frame, NS.BOOL(true))
+			toolbar = send(^NS.Object, nswindow, "toolbar")
+			if win.toolbar_hidden && toolbar != nil {
+				send(nil, toolbar, "setVisible:", NS.BOOL(true))
+			}
+			win.toolbar_hidden = false
+		}
+	}
+	window_titlebar_measure(win)
 }
 
 // Where the app's own title bar content can start (after the zoom button) and how tall the title
@@ -393,7 +446,11 @@ drag_area_double_click :: proc(win: ^Window, event: ^NS.Object) {
 	location := send(NS.Point, event, "locationInWindow")
 	if !window_drag_at(win.ui, {f32(location.x), f32(height - location.y)}) do return
 
-	defaults := send(^NS.Object, (^NS.Object)(objc.objc_lookUpClass("NSUserDefaults")), "standardUserDefaults")
+	defaults := send(
+		^NS.Object,
+		(^NS.Object)(objc.objc_lookUpClass("NSUserDefaults")),
+		"standardUserDefaults",
+	)
 	key := NS.String.alloc()->initWithOdinString("AppleActionOnDoubleClick")
 	defer key->release()
 	action := ""

@@ -70,7 +70,8 @@ date_from_days :: proc(days: int) -> Date {
 
 	era := era_source / 146097
 	day_of_era := era_days - era * 146097
-	year_of_era := (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+	year_of_era :=
+		(day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
 	day_of_year := day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
 	shifted_month := (5 * day_of_year + 2) / 153
 	day := day_of_year - (153 * shifted_month + 2) / 5 + 1
@@ -144,7 +145,12 @@ date_between :: proc(date, a, b: Date) -> bool {
 
 // The first pick anchors a range and the second completes it, in either order.
 @(private = "file")
-calendar_range_pick :: proc(ui: ^UI, cal_state: ^Calendar_State, range: ^Date_Range, date: Date) -> bool {
+calendar_range_pick :: proc(
+	ui: ^UI,
+	cal_state: ^Calendar_State,
+	range: ^Date_Range,
+	date: Date,
+) -> bool {
 	ui.dirty = true
 	if !cal_state.pending {
 		cal_state.anchor = date
@@ -172,19 +178,35 @@ date_unavailable :: proc(options: Calendar, date: Date) -> bool {
 }
 
 // A month grid. Arrows move by day and week, Home and End to the week's ends, Page keys by month (Shift by year).
-calendar :: proc(ui: ^UI, value: ^Date, options: Calendar = {}, loc := #caller_location) -> Result {
+calendar :: proc(
+	ui: ^UI,
+	value: ^Date,
+	options: Calendar = {},
+	loc := #caller_location,
+) -> Result {
 	id := make_id(ui, loc, options.key)
 	return calendar_id(ui, id, value, options)
 }
 
 // A month grid that selects a span of days. Escape drops a pending start.
-range_calendar :: proc(ui: ^UI, value: ^Date_Range, options: Calendar = {}, loc := #caller_location) -> Result {
+range_calendar :: proc(
+	ui: ^UI,
+	value: ^Date_Range,
+	options: Calendar = {},
+	loc := #caller_location,
+) -> Result {
 	id := make_id(ui, loc, options.key)
 	return calendar_id(ui, id, &value.start, options, value)
 }
 
 @(private)
-calendar_id :: proc(ui: ^UI, id: Id, value: ^Date, options: Calendar, range: ^Date_Range = nil) -> Result {
+calendar_id :: proc(
+	ui: ^UI,
+	id: Id,
+	value: ^Date,
+	options: Calendar,
+	range: ^Date_Range = nil,
+) -> Result {
 	result := Result {
 		id = id,
 	}
@@ -275,8 +297,9 @@ calendar_id :: proc(ui: ^UI, id: Id, value: ^Date, options: Calendar, range: ^Da
 	title_idx := add_node(ui, sub_id(id, 2), .Text, {width = grow(), text = {weight = .Bold}})
 	set_text(ui, title_idx, month_title)
 	ui.nodes[title_idx].text_align = .Center
-	ui.nodes[title_idx].a11y.role = .Heading
-	ui.nodes[title_idx].a11y.place.level = 2
+	title_a11y := node_a11y_mut(ui, &ui.nodes[title_idx])
+	title_a11y.role = .Heading
+	title_a11y.place.level = 2
 
 	if button(ui, "", {variant = .Ghost, size = .Icon, icon = .Chevron_Right, label = "Next month", key = u64(id) ~ 2}).clicked {
 		cal_state.focus = date_add_months(cal_state.focus, 1)
@@ -291,7 +314,11 @@ calendar_id :: proc(ui: ^UI, id: Id, value: ^Date, options: Calendar, range: ^Da
 	for &column in columns {
 		column = fixed(CALENDAR_CELL)
 	}
-	enter_node(ui, sub_id(id, 3), {columns = columns, gap = 2, row_gap = 2, role = .Grid, label = month_title})
+	enter_node(
+		ui,
+		sub_id(id, 3),
+		{columns = columns, gap = 2, row_gap = 2, role = .Grid, label = month_title},
+	)
 
 	for column_idx in 0 ..< 7 {
 		name := weekday_short(locale, locale.first_weekday + column_idx)
@@ -358,7 +385,10 @@ calendar_id :: proc(ui: ^UI, id: Id, value: ^Date, options: Calendar, range: ^Da
 			span = date_between(date, cal_state.anchor, preview)
 		} else if range != nil {
 			edge = date == range.start || date == range.end
-			selected = date_valid(range.start) && date_valid(range.end) && date_between(date, range.start, range.end)
+			selected =
+				date_valid(range.start) &&
+				date_valid(range.end) &&
+				date_between(date, range.start, range.end)
 			span = selected
 		}
 
@@ -399,10 +429,10 @@ calendar_id :: proc(ui: ^UI, id: Id, value: ^Date, options: Calendar, range: ^Da
 
 		cell_idx := enter_node(ui, cell_id, cell_box, extra)
 		if selected {
-			ui.nodes[cell_idx].a11y.states += {.Selected}
+			node_a11y_mut(ui, &ui.nodes[cell_idx]).states += {.Selected}
 		}
 		if unavailable {
-			ui.nodes[cell_idx].a11y.states += {.Disabled}
+			node_a11y_mut(ui, &ui.nodes[cell_idx]).states += {.Disabled}
 		}
 
 		text_idx := add_node(ui, sub_id(cell_id, 1), .Text, {})
@@ -593,7 +623,12 @@ segment_range :: proc(date: Date, segment: Segment) -> (int, int) {
 
 // Day, month and year segments in locale order. Left and Right move between them,
 // Up and Down step with wrap, digits fill a segment and move on once it is complete.
-date_field :: proc(ui: ^UI, value: ^Date, options: Date_Field = {}, loc := #caller_location) -> Result {
+date_field :: proc(
+	ui: ^UI,
+	value: ^Date,
+	options: Date_Field = {},
+	loc := #caller_location,
+) -> Result {
 	style := options.style
 	if style == nil do style = &ui.styles.field
 
@@ -743,7 +778,7 @@ date_field :: proc(ui: ^UI, value: ^Date, options: Date_Field = {}, loc := #call
 		}
 	}
 	frame_idx := enter_node(ui, id, frame)
-	ui.nodes[frame_idx].a11y.value = date_iso(value^, ui.temp)
+	node_a11y_mut(ui, &ui.nodes[frame_idx]).value = date_iso(value^, ui.temp)
 
 	clicked := result.clicked
 	separator := ui.locale.date_sep
@@ -758,7 +793,7 @@ date_field :: proc(ui: ^UI, value: ^Date, options: Date_Field = {}, loc := #call
 				{text = {color = style.placeholder}},
 				{.Hidden_A11y},
 			)
-			ui.nodes[separator_idx].text = tclone(ui, separator)
+			node_text_mut(ui, &ui.nodes[separator_idx]).text = tclone(ui, separator)
 		}
 
 		segment_id := segment_ids[slot]
@@ -796,16 +831,15 @@ date_field :: proc(ui: ^UI, value: ^Date, options: Date_Field = {}, loc := #call
 		if focused do segment_box.fill = style.selection
 
 		segment_idx := enter_node(ui, segment_id, segment_box)
-		segment_node := &ui.nodes[segment_idx]
-		segment_node.a11y.num = f64(part)
-		segment_node.a11y.min = f64(segment_min)
-		segment_node.a11y.max = f64(segment_max)
+		segment_a11y := node_a11y_mut(ui, &ui.nodes[segment_idx])
+		segment_a11y.num = f64(part)
+		segment_a11y.min = f64(segment_min)
+		segment_a11y.max = f64(segment_max)
 		if part > 0 {
-			segment_node.a11y.value = fmt.aprint(part, allocator = ui.temp)
+			segment_a11y.value = fmt.aprint(part, allocator = ui.temp)
 		}
 
-		text_idx := add_node(ui, sub_id(segment_id, 1), .Text, {})
-		ui.nodes[text_idx].text = tclone(ui, shown)
+		add_label_text(ui, sub_id(segment_id, 1), shown)
 		leave(ui)
 
 		if ui.a11y_step_id == segment_id && !options.disabled {
@@ -844,10 +878,10 @@ date_field :: proc(ui: ^UI, value: ^Date, options: Date_Field = {}, loc := #call
 				key = u64(id) ~ 0xca1,
 			},
 		)
-		picker_node := &ui.nodes[ui.last_node]
-		picker_node.a11y.states += {.Has_Popup}
+		picker_a11y := node_a11y_mut(ui, &ui.nodes[ui.last_node])
+		picker_a11y.states += {.Has_Popup}
 		if field_state.picker_open {
-			picker_node.a11y.states += {.Expanded}
+			picker_a11y.states += {.Expanded}
 		}
 
 		if picker.clicked {
@@ -911,7 +945,12 @@ Date_Picker_State :: struct {
 }
 
 // A button showing the date in the locale's format; it opens a calendar dialog.
-date_picker :: proc(ui: ^UI, value: ^Date, options: Date_Picker = {}, loc := #caller_location) -> Result {
+date_picker :: proc(
+	ui: ^UI,
+	value: ^Date,
+	options: Date_Picker = {},
+	loc := #caller_location,
+) -> Result {
 	id := make_id(ui, loc, options.key)
 	picker_state, _ := get_state(ui, sub_id(id, 0xda7e), Date_Picker_State)
 
@@ -925,21 +964,25 @@ date_picker :: proc(ui: ^UI, value: ^Date, options: Date_Picker = {}, loc := #ca
 	result := interact(ui, id)
 	box := button_box(
 		ui,
-		{variant = .Outline, width = options.width, disabled = options.disabled, label = options.label},
+		{
+			variant = .Outline,
+			width = options.width,
+			disabled = options.disabled,
+			label = options.label,
+		},
 	)
 	box.justify = .Start
 
 	trigger_idx := enter_node(ui, id, box)
-	trigger := &ui.nodes[trigger_idx]
-	trigger.a11y.value = tclone(ui, shown)
-	trigger.a11y.states += {.Has_Popup}
+	trigger_a11y := node_a11y_mut(ui, &ui.nodes[trigger_idx])
+	trigger_a11y.value = tclone(ui, shown)
+	trigger_a11y.states += {.Has_Popup}
 	if picker_state.open {
-		trigger.a11y.states += {.Expanded}
+		trigger_a11y.states += {.Expanded}
 	}
 
 	icon_source(ui, id, 1, .None, CALENDAR_SVG, "", ui.styles.button.icon_size)
-	label_idx := add_node(ui, sub_id(id, 2), .Text, {})
-	ui.nodes[label_idx].text = tclone(ui, text)
+	add_label_text(ui, sub_id(id, 2), text)
 	leave(ui)
 
 	if result.clicked && !options.disabled {
@@ -968,13 +1011,22 @@ date_picker :: proc(ui: ^UI, value: ^Date, options: Date_Picker = {}, loc := #ca
 }
 
 // A button showing a span of dates; its calendar dialog picks the start, then the end.
-date_range_picker :: proc(ui: ^UI, value: ^Date_Range, options: Date_Picker = {}, loc := #caller_location) -> Result {
+date_range_picker :: proc(
+	ui: ^UI,
+	value: ^Date_Range,
+	options: Date_Picker = {},
+	loc := #caller_location,
+) -> Result {
 	id := make_id(ui, loc, options.key)
 	picker_state, _ := get_state(ui, sub_id(id, 0xda7e), Date_Picker_State)
 
 	shown := ""
 	if date_valid(value.start) && date_valid(value.end) {
-		shown = fmt.tprintf("%s – %s", format_date(ui.locale, value.start), format_date(ui.locale, value.end))
+		shown = fmt.tprintf(
+			"%s – %s",
+			format_date(ui.locale, value.start),
+			format_date(ui.locale, value.end),
+		)
 	}
 	text := shown
 	if len(text) == 0 {
@@ -985,21 +1037,25 @@ date_range_picker :: proc(ui: ^UI, value: ^Date_Range, options: Date_Picker = {}
 	result := interact(ui, id)
 	box := button_box(
 		ui,
-		{variant = .Outline, width = options.width, disabled = options.disabled, label = options.label},
+		{
+			variant = .Outline,
+			width = options.width,
+			disabled = options.disabled,
+			label = options.label,
+		},
 	)
 	box.justify = .Start
 
 	trigger_idx := enter_node(ui, id, box)
-	trigger := &ui.nodes[trigger_idx]
-	trigger.a11y.value = tclone(ui, shown)
-	trigger.a11y.states += {.Has_Popup}
+	trigger_a11y := node_a11y_mut(ui, &ui.nodes[trigger_idx])
+	trigger_a11y.value = tclone(ui, shown)
+	trigger_a11y.states += {.Has_Popup}
 	if picker_state.open {
-		trigger.a11y.states += {.Expanded}
+		trigger_a11y.states += {.Expanded}
 	}
 
 	icon_source(ui, id, 1, .None, CALENDAR_SVG, "", ui.styles.button.icon_size)
-	label_idx := add_node(ui, sub_id(id, 2), .Text, {})
-	ui.nodes[label_idx].text = tclone(ui, text)
+	add_label_text(ui, sub_id(id, 2), text)
 	leave(ui)
 
 	if result.clicked && !options.disabled {
